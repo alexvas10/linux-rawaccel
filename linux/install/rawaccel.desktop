@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Raw Accel
+GenericName=Mouse Acceleration
+Comment=Configure mouse acceleration curves
+Exec=rawaccel-gui
+Icon=rawaccel
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=mouse;acceleration;sensitivity;accel;

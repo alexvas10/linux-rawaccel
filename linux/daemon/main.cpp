@@ -2,6 +2,7 @@
 #include "IpcServer.hpp"
 #include "SettingsLoader.hpp"
 #include "ipc_protocol.hpp"
+#include "rawaccel-version.h"
 
 #include <atomic>
 #include <csignal>
@@ -22,7 +23,29 @@ static void on_signal(int) {
     g_running = false;
 }
 
-int main() {
+static const char* USAGE =
+    "Usage: rawacceld [OPTION]\n"
+    "Mouse acceleration daemon (Linux port of Raw Accel).\n"
+    "Runs as root; normally started via 'systemctl start rawaccel'.\n"
+    "\n"
+    "Options:\n"
+    "  -h, --help     print this help and exit\n"
+    "  -v, --version  print version and exit\n";
+
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-v") == 0) {
+            printf("rawacceld %s-linux\n", RA_VER_STRING);
+            return 0;
+        }
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("%s", USAGE);
+            return 0;
+        }
+        fprintf(stderr, "rawacceld: unknown option '%s'\n%s", argv[i], USAGE);
+        return 1;
+    }
+
     if (geteuid() != 0) {
         fprintf(stderr, "rawacceld: must run as root\n");
         return 1;
@@ -92,6 +115,10 @@ int main() {
         [&]() -> rawaccel_linux::LoadedSettings {
             std::lock_guard lock(settings_mutex);
             return current_settings;
+        },
+        // get_device_count
+        [&]() -> int {
+            return device_manager.mouse_count();
         }
     );
 

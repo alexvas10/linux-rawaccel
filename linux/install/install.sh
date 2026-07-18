@@ -21,6 +21,12 @@ install -m 755 "$BUILD_DIR/gui/rawaccel-gui"    /usr/local/bin/rawaccel-gui
 echo "==> Installing systemd service..."
 install -m 644 "$SCRIPT_DIR/rawaccel.service"   /etc/systemd/system/rawaccel.service
 
+echo "==> Installing desktop entry..."
+install -Dm 644 "$SCRIPT_DIR/rawaccel.desktop" /usr/share/applications/rawaccel.desktop
+install -Dm 644 "$SCRIPT_DIR/rawaccel.png"     /usr/share/icons/hicolor/256x256/apps/rawaccel.png
+command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true
+command -v gtk-update-icon-cache   >/dev/null && gtk-update-icon-cache -q /usr/share/icons/hicolor || true
+
 echo "==> Creating settings directory..."
 mkdir -p /etc/rawaccel
 

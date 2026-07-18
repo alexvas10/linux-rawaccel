@@ -47,6 +47,13 @@ public:
     // Call after all widgets are wired.
     void initialize();
 
+    // View → Show Last Mouse Move: when off, live dots are dropped.
+    void setShowLastMouseMove(bool show);
+
+    // Advanced → Apply Settings On GUI Startup: write settings to the
+    // daemon at the end of initialize(). Must be set before initialize().
+    void setApplyOnStartup(bool apply) { apply_on_startup_ = apply; }
+
     // Current modifier settings (used for chart calculation)
     rawaccel::modifier_settings currentSettings() const;
 
@@ -80,8 +87,15 @@ private:
     IpcClient*      ipc_client_    = nullptr;
     Calculator      calc_;
     QTimer*         chart_refresh_ = nullptr;
+    bool            show_last_move_   = true;
+    bool            apply_on_startup_ = false;
+
+    // Last loaded settings document; Apply merges widget values into this so
+    // fields without GUI controls (halflives, device configs, ...) survive.
+    nlohmann::json  base_json_;
 
     void loadSettingsIntoWidgets(const rawaccel::modifier_settings& settings);
     void recalculateCharts();
     void setStatus(const QString& msg, bool error = false);
+    QString connectedStatus() const;
 };

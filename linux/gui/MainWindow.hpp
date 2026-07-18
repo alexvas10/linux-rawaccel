@@ -13,11 +13,17 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QTimer>
+#include <QAction>
+#include <QCloseEvent>
+#include <QPalette>
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
 
 private slots:
     void onApplyClicked();
@@ -56,6 +62,18 @@ private:
 
     QTimer*         write_delay_timer_;
 
+    QAction*        vel_gain_act_;
+    QAction*        last_move_act_;
+    QAction*        log_x_act_;
+    QAction*        auto_apply_act_;
+    QAction*        theme_system_act_;
+    QAction*        theme_light_act_;
+    QAction*        theme_dark_act_;
+
+    QString         default_style_;
+    QPalette        default_palette_;
+
     QWidget* buildSettingsPanel();
     void setupMenuBar();
+    void applyTheme(const QString& name);
 };

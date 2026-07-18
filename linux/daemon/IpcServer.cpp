@@ -15,9 +15,11 @@
 namespace rawaccel_linux {
 
 IpcServer::IpcServer(SettingsWriteCallback on_write,
-                     std::function<LoadedSettings()> get_current)
+                     std::function<LoadedSettings()> get_current,
+                     std::function<int()> get_device_count)
     : on_write_(std::move(on_write))
     , get_current_(std::move(get_current))
+    , get_device_count_(std::move(get_device_count))
 {
     unlink(rawaccel_ipc::SOCKET_PATH);
 
@@ -120,6 +122,8 @@ void IpcServer::handle_client(int fd) {
             nlohmann::json resp;
             resp["type"]     = "SETTINGS";
             resp["settings"] = nlohmann::json::parse(settings_to_json(settings));
+            if (get_device_count_)
+                resp["active_devices"] = get_device_count_();
             rawaccel_ipc::ipc_send(fd, resp);
             close(fd);
 

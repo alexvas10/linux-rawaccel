@@ -27,6 +27,16 @@ public:
     void addLiveDot(const QPointF& sensitivity_pt);
     void clearDots();
 
+    // Recolor all charts for a light or dark palette.
+    void applyTheme(bool dark);
+
+    // Switch the X axis between linear and log scale.
+    void setLogScaleX(bool log_x);
+
+    // Splitter layout persistence.
+    QByteArray splitterState() const { return splitter_->saveState(); }
+    void restoreSplitterState(const QByteArray& state) { splitter_->restoreState(state); }
+
 private:
     ChartXY* sensitivity_;
     ChartXY* velocity_;

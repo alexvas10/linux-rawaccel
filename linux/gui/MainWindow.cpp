@@ -1,11 +1,14 @@
 #include "MainWindow.hpp"
 
 #include <QApplication>
+#include <QActionGroup>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QScrollArea>
 #include <QMenuBar>
+#include <QSettings>
 #include <QStatusBar>
+#include <QStyle>
 #include <QLabel>
 #include <QMessageBox>
 #include <QSplitter>
@@ -13,6 +16,10 @@
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("rawaccel");
     resize(1200, 700);
+
+    // Remember the system look so the theme menu can restore it
+    default_style_   = QApplication::style()->objectName();
+    default_palette_ = QApplication::palette();
 
     write_delay_timer_ = new QTimer(this);
     write_delay_timer_->setSingleShot(true);
@@ -39,8 +46,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // Status bar
     status_label_ = new QLabel("Initializing...", this);
     statusBar()->addWidget(status_label_);
-
-    setupMenuBar();
 
     // Wire AccelGUI coordinator
     accel_gui_ = new AccelGUI(this);
@@ -86,8 +91,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         apply_btn_->setText("Apply");
     });
 
+    setupMenuBar();
+
+    // Restore persisted window layout
+    QSettings settings;
+    restoreGeometry(settings.value("window/geometry").toByteArray());
+    charts_->restoreSplitterState(settings.value("window/chartSplitter").toByteArray());
+
+    accel_gui_->setApplyOnStartup(auto_apply_act_->isChecked());
+
     // Initialize after event loop starts
     QMetaObject::invokeMethod(this, [this]{ accel_gui_->initialize(); }, Qt::QueuedConnection);
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    QSettings settings;
+    settings.setValue("window/geometry", saveGeometry());
+    settings.setValue("window/chartSplitter", charts_->splitterState());
+    settings.setValue("view/showVelocityGain", vel_gain_act_->isChecked());
+    settings.setValue("view/showLastMouseMove", last_move_act_->isChecked());
+    settings.setValue("view/logScaleX", log_x_act_->isChecked());
+    settings.setValue("advanced/applyOnStartup", auto_apply_act_->isChecked());
+    QMainWindow::closeEvent(event);
 }
 
 QWidget* MainWindow::buildSettingsPanel() {
@@ -184,11 +209,55 @@ QWidget* MainWindow::buildSettingsPanel() {
 }
 
 void MainWindow::setupMenuBar() {
+    QSettings settings;
     auto* view_menu = menuBar()->addMenu("View");
 
-    auto* vel_gain_act = view_menu->addAction("Show Velocity && Gain Charts");
-    vel_gain_act->setCheckable(true);
-    connect(vel_gain_act, &QAction::toggled, this, &MainWindow::onToggleVelocityGain);
+    vel_gain_act_ = view_menu->addAction("Show Velocity && Gain Charts");
+    vel_gain_act_->setCheckable(true);
+    connect(vel_gain_act_, &QAction::toggled, this, &MainWindow::onToggleVelocityGain);
+    vel_gain_act_->setChecked(settings.value("view/showVelocityGain", false).toBool());
+
+    last_move_act_ = view_menu->addAction("Show Last Mouse Move");
+    last_move_act_->setCheckable(true);
+    connect(last_move_act_, &QAction::toggled,
+            accel_gui_, &AccelGUI::setShowLastMouseMove);
+    last_move_act_->setChecked(settings.value("view/showLastMouseMove", true).toBool());
+    accel_gui_->setShowLastMouseMove(last_move_act_->isChecked());
+
+    log_x_act_ = view_menu->addAction("Log-Scale X Axis");
+    log_x_act_->setCheckable(true);
+    connect(log_x_act_, &QAction::toggled, this, [this](bool checked){
+        charts_->setLogScaleX(checked);
+        accel_gui_->onParamChanged(); // refresh so ranges land on the new axis
+    });
+    log_x_act_->setChecked(settings.value("view/logScaleX", false).toBool());
+
+    auto* theme_menu  = view_menu->addMenu("Theme");
+    auto* theme_group = new QActionGroup(this);
+    theme_group->setExclusive(true);
+    theme_system_act_ = theme_menu->addAction("System");
+    theme_light_act_  = theme_menu->addAction("Light");
+    theme_dark_act_   = theme_menu->addAction("Dark");
+    for (auto* act : {theme_system_act_, theme_light_act_, theme_dark_act_}) {
+        act->setCheckable(true);
+        theme_group->addAction(act);
+    }
+    QString saved_theme = settings.value("view/theme", "system").toString();
+    (saved_theme == "dark"  ? theme_dark_act_
+     : saved_theme == "light" ? theme_light_act_
+     : theme_system_act_)->setChecked(true);
+    applyTheme(saved_theme);
+    connect(theme_group, &QActionGroup::triggered, this, [this](QAction* act){
+        QString name = act == theme_dark_act_  ? "dark"
+                     : act == theme_light_act_ ? "light" : "system";
+        applyTheme(name);
+        QSettings().setValue("view/theme", name);
+    });
+
+    auto* advanced_menu = menuBar()->addMenu("Advanced");
+    auto_apply_act_ = advanced_menu->addAction("Apply Settings On GUI Startup");
+    auto_apply_act_->setCheckable(true);
+    auto_apply_act_->setChecked(settings.value("advanced/applyOnStartup", false).toBool());
 
     auto* help_menu = menuBar()->addMenu("Help");
     auto* about_act = help_menu->addAction("About");
@@ -214,6 +283,43 @@ void MainWindow::onResetClicked() {
 
 void MainWindow::onToggleVelocityGain(bool checked) {
     charts_->setShowVelocityAndGain(checked);
+}
+
+void MainWindow::applyTheme(const QString& name) {
+    bool dark;
+    if (name == "dark" || name == "light") {
+        dark = (name == "dark");
+        QApplication::setStyle("Fusion");
+        // Built from a light button color so "Light" doesn't inherit a dark
+        // application palette (QPalette's default ctor copies the app palette)
+        QPalette p(QColor(0xf0, 0xf0, 0xf0));
+        if (dark) {
+            p.setColor(QPalette::Window,          QColor(0x2b, 0x2b, 0x2b));
+            p.setColor(QPalette::WindowText,      QColor(0xe0, 0xe0, 0xe0));
+            p.setColor(QPalette::Base,            QColor(0x1e, 0x1e, 0x1e));
+            p.setColor(QPalette::AlternateBase,   QColor(0x2b, 0x2b, 0x2b));
+            p.setColor(QPalette::ToolTipBase,     QColor(0x2b, 0x2b, 0x2b));
+            p.setColor(QPalette::ToolTipText,     QColor(0xe0, 0xe0, 0xe0));
+            p.setColor(QPalette::Text,            QColor(0xe0, 0xe0, 0xe0));
+            p.setColor(QPalette::Button,          QColor(0x2b, 0x2b, 0x2b));
+            p.setColor(QPalette::ButtonText,      QColor(0xe0, 0xe0, 0xe0));
+            p.setColor(QPalette::BrightText,      Qt::red);
+            p.setColor(QPalette::Link,            QColor(0x55, 0x99, 0xff));
+            p.setColor(QPalette::Highlight,       QColor(0x2a, 0x64, 0xb4));
+            p.setColor(QPalette::HighlightedText, Qt::white);
+            p.setColor(QPalette::PlaceholderText, QColor(0x80, 0x80, 0x80));
+            p.setColor(QPalette::Disabled, QPalette::Text,       QColor(0x70, 0x70, 0x70));
+            p.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x70, 0x70, 0x70));
+            p.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x70, 0x70, 0x70));
+        }
+        QApplication::setPalette(p);
+    } else {
+        // System: restore the look captured at startup
+        QApplication::setStyle(default_style_);
+        QApplication::setPalette(default_palette_);
+        dark = default_palette_.color(QPalette::Window).lightness() < 128;
+    }
+    charts_->applyTheme(dark);
 }
 
 void MainWindow::onWholeChanged(bool checked) {

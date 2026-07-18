@@ -16,8 +16,10 @@ class IpcServer {
 public:
     // on_write is called when a GUI sends new settings.
     // get_current returns the current active settings for READ requests.
+    // get_device_count returns the number of grabbed mice (for READ status).
     IpcServer(SettingsWriteCallback on_write,
-              std::function<LoadedSettings()> get_current);
+              std::function<LoadedSettings()> get_current,
+              std::function<int()> get_device_count = nullptr);
     ~IpcServer();
 
     IpcServer(const IpcServer&) = delete;
@@ -30,6 +32,7 @@ private:
     int server_fd_ = -1;
     SettingsWriteCallback on_write_;
     std::function<LoadedSettings()> get_current_;
+    std::function<int()> get_device_count_;
 
     std::thread accept_thread_;
     std::atomic<bool> running_{false};

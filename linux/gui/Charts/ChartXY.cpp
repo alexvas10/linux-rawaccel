@@ -112,8 +112,70 @@ void ChartXY::clearDot() {
     dot_x_->clear();
 }
 
-void ChartXY::setLogScaleX(bool /*log_x*/) {
-    // Qt6Charts supports QLogValueAxis — skip for now, use linear
+void ChartXY::applyTheme(bool dark) {
+    // setTheme() overwrites series colors, pens and legend state — reapply
+    // the customizations from the constructor afterwards.
+    const QColor x_col   = dark ? QColor(0x55, 0x99, 0xff) : QColor(Qt::blue);
+    const QColor y_col   = dark ? QColor(0xff, 0x55, 0x55) : QColor(Qt::red);
+    const QColor dot_col = dark ? QColor(0x55, 0xdd, 0x55) : QColor(Qt::darkGreen);
+
+    for (QChart* c : {chart_combined_, chart_x_, chart_y_}) {
+        c->setTheme(dark ? QChart::ChartThemeDark : QChart::ChartThemeLight);
+        c->legend()->setVisible(false);
+        c->setMargins(QMargins(4, 4, 4, 4));
+    }
+
+    QPen combined_pen = series_combined_->pen();
+    combined_pen.setWidth(2);
+    series_combined_->setPen(combined_pen);
+
+    QPen pen; pen.setWidth(2);
+    pen.setColor(x_col);
+    series_x_on_combined_->setPen(pen);
+    series_x_->setPen(pen);
+    pen.setColor(y_col);
+    series_y_->setPen(pen);
+
+    dot_combined_->setMarkerSize(8);
+    dot_x_->setMarkerSize(8);
+    dot_combined_->setColor(dot_col);
+    dot_x_->setColor(dot_col);
+}
+
+void ChartXY::setLogScaleX(bool log_x) {
+    if (log_x == log_x_) return;
+    log_x_ = log_x;
+    for (QChart* c : {chart_combined_, chart_x_, chart_y_})
+        swap_x_axis(c, log_x);
+}
+
+void ChartXY::swap_x_axis(QChart* chart, bool log_x) {
+    auto x_axes = chart->axes(Qt::Horizontal);
+    double min_x = 0.1, max_x = 100.0;
+    if (!x_axes.isEmpty()) {
+        if (auto* v = qobject_cast<QValueAxis*>(x_axes.first())) {
+            min_x = v->min(); max_x = v->max();
+        } else if (auto* l = qobject_cast<QLogValueAxis*>(x_axes.first())) {
+            min_x = l->min(); max_x = l->max();
+        }
+        chart->removeAxis(x_axes.first());
+        x_axes.first()->deleteLater();
+    }
+
+    QAbstractAxis* nx;
+    if (log_x) {
+        auto* l = new QLogValueAxis(chart);
+        l->setBase(10.0);
+        l->setRange(std::max(min_x, 0.1), std::max(max_x, 1.0));
+        nx = l;
+    } else {
+        auto* v = new QValueAxis(chart);
+        v->setRange(min_x, max_x);
+        nx = v;
+    }
+    chart->addAxis(nx, Qt::AlignBottom);
+    for (auto* s : chart->series())
+        s->attachAxis(nx);
 }
 
 void ChartXY::update_axes(QChart* chart, const QList<QPointF>& pts) {
@@ -127,9 +189,15 @@ void ChartXY::update_axes(QChart* chart, const QList<QPointF>& pts) {
     double pad_y = (max_y - min_y) * 0.05;
     if (pad_y == 0) pad_y = 0.1;
 
-    auto axes = chart->axes();
-    if (axes.size() >= 2) {
-        if (auto* ax = qobject_cast<QValueAxis*>(axes[0])) ax->setRange(min_x, max_x);
-        if (auto* ay = qobject_cast<QValueAxis*>(axes[1])) ay->setRange(min_y - pad_y, max_y + pad_y);
+    auto x_axes = chart->axes(Qt::Horizontal);
+    auto y_axes = chart->axes(Qt::Vertical);
+    if (!x_axes.isEmpty()) {
+        if (auto* ax = qobject_cast<QValueAxis*>(x_axes.first()))
+            ax->setRange(min_x, max_x);
+        else if (auto* lx = qobject_cast<QLogValueAxis*>(x_axes.first()))
+            lx->setRange(std::max(min_x, 0.1), std::max(max_x, 1.0));
     }
+    if (!y_axes.isEmpty())
+        if (auto* ay = qobject_cast<QValueAxis*>(y_axes.first()))
+            ay->setRange(min_y - pad_y, max_y + pad_y);
 }

@@ -89,7 +89,8 @@ bool IpcClient::do_request(const nlohmann::json& req, nlohmann::json& resp) {
 
 nlohmann::json IpcClient::readSettings() {
     nlohmann::json req{{"cmd","READ"}}, resp;
-    if (!do_request(req, resp)) return {};
+    if (!do_request(req, resp)) { active_devices_ = -1; return {}; }
+    active_devices_ = resp.value("active_devices", -1);
     return resp.value("settings", nlohmann::json{});
 }
 

@@ -6,6 +6,7 @@
 #include <QtCharts/QLineSeries>
 #include <QtCharts/QScatterSeries>
 #include <QtCharts/QValueAxis>
+#include <QtCharts/QLogValueAxis>
 
 // One chart panel that can show a single combined line or X+Y lines.
 // Equivalent to C# ChartXY.
@@ -30,6 +31,9 @@ public:
 
     void setLogScaleX(bool log_x);
 
+    // Recolor charts for a light or dark palette.
+    void applyTheme(bool dark);
+
 private:
     QChartView* view_combined_;
     QChartView* view_x_;
@@ -47,8 +51,10 @@ private:
     QScatterSeries* dot_x_;
 
     bool is_combined_ = true;
+    bool log_x_       = false;
 
     static QChart* make_chart(const QString& title);
     static QChartView* make_view(QChart* chart);
+    void swap_x_axis(QChart* chart, bool log_x);
     void update_axes(QChart* chart, const QList<QPointF>& pts);
 };

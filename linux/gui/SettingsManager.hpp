@@ -16,8 +16,13 @@ static constexpr const char* USER_CACHE_PATH = nullptr; // resolved at runtime
 std::string userCachePath();
 std::string guiPrefsPath();
 
-// Convert C++ profile → Windows-compatible JSON object
-nlohmann::json profileToJson(const rawaccel::modifier_settings& settings);
+// Convert C++ profile → Windows-compatible JSON object.
+// If `base` is the previously loaded settings document, fields without GUI
+// controls (profile name, smoothing halflives, L/R and U/D DPI ratios,
+// device configs, extra profiles) are preserved instead of reset — mirrors
+// the Windows grapher's SetHiddenOptions behavior.
+nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
+                             const nlohmann::json& base = nlohmann::json());
 
 // Convert Windows-compatible JSON → C++ profile
 rawaccel::modifier_settings profileFromJson(const nlohmann::json& j);

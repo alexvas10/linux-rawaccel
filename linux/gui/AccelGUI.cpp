@@ -21,19 +21,31 @@ void AccelGUI::initialize() {
     rawaccel::modifier_settings ms;
     if (!j.is_null()) {
         ms = SettingsManager::profileFromJson(j);
-        setStatus("Connected to daemon");
+        base_json_ = j;
+        setStatus(connectedStatus());
     } else {
         auto jfile = SettingsManager::loadJson(SettingsManager::SYSTEM_SETTINGS);
         if (jfile.is_null())
             jfile = SettingsManager::loadJson(SettingsManager::userCachePath());
-        if (!jfile.is_null())
+        if (!jfile.is_null()) {
             ms = SettingsManager::profileFromJson(jfile);
+            base_json_ = jfile;
+        }
         setStatus("Daemon not running — preview mode", true);
     }
 
     loadSettingsIntoWidgets(ms);
     ipc_client_->startSubscription();
     recalculateCharts();
+
+    if (apply_on_startup_ && ipc_client_->isConnected())
+        onApply();
+}
+
+void AccelGUI::setShowLastMouseMove(bool show) {
+    show_last_move_ = show;
+    if (!show && charts_)
+        charts_->clearDots();
 }
 
 rawaccel::modifier_settings AccelGUI::currentSettings() const {
@@ -65,15 +77,16 @@ rawaccel::modifier_settings AccelGUI::currentSettings() const {
 
 void AccelGUI::onApply() {
     auto ms = currentSettings();
-    auto j  = SettingsManager::profileToJson(ms);
+    auto j  = SettingsManager::profileToJson(ms, base_json_);
 
     auto err = ipc_client_->writeSettings(j);
     if (err.empty()) {
+        base_json_ = j;
         setStatus("Settings applied");
         try { SettingsManager::saveJson(SettingsManager::userCachePath(), j); } catch (...) {}
         QTimer::singleShot(2000, this, [this]{
             if (ipc_client_->isConnected())
-                setStatus("Connected to daemon");
+                setStatus(connectedStatus());
         });
     } else {
         setStatus("Error: " + QString::fromStdString(err), true);
@@ -83,6 +96,7 @@ void AccelGUI::onApply() {
 void AccelGUI::onReset() {
     auto j = ipc_client_->readSettings();
     if (!j.is_null()) {
+        base_json_ = j;
         auto ms = SettingsManager::profileFromJson(j);
         loadSettingsIntoWidgets(ms);
         recalculateCharts();
@@ -98,14 +112,26 @@ void AccelGUI::onParamChanged() {
 }
 
 void AccelGUI::onMouseEvent(double x, double y, double time_ms) {
-    if (!charts_) return;
+    if (!charts_ || !show_last_move_) return;
     auto ms = currentSettings();
     auto dot = calc_.calculate_dot(ms, static_cast<int>(x), static_cast<int>(y), time_ms);
     charts_->addLiveDot(dot);
 }
 
 void AccelGUI::onConnectionChanged(bool connected) {
-    setStatus(connected ? "Connected to daemon" : "Daemon not running — preview mode", !connected);
+    if (connected) {
+        ipc_client_->readSettings(); // refresh the reported device count
+        setStatus(connectedStatus());
+    } else {
+        setStatus("Daemon not running — preview mode", true);
+    }
+}
+
+QString AccelGUI::connectedStatus() const {
+    int n = ipc_client_->activeDevices();
+    if (n < 0)  return "Connected to daemon";
+    if (n == 1) return "Connected to daemon — 1 mouse active";
+    return QString("Connected to daemon — %1 mice active").arg(n);
 }
 
 void AccelGUI::loadSettingsIntoWidgets(const rawaccel::modifier_settings& ms) {

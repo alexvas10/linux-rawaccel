@@ -19,6 +19,9 @@ public:
     // Synchronous: send READ, return settings JSON (empty on failure).
     nlohmann::json readSettings();
 
+    // Number of mice the daemon reported in the last READ (-1 if unknown).
+    int activeDevices() const { return active_devices_; }
+
     // Synchronous: send WRITE with settings JSON.
     // Returns error string or empty string on success.
     std::string writeSettings(const nlohmann::json& settings);
@@ -41,6 +44,7 @@ private:
     QTimer*       reconnect_timer_;
     bool          subscribed_ = false;
     QByteArray    sub_buf_;
+    int           active_devices_ = -1;
 
     bool do_request(const nlohmann::json& req, nlohmann::json& resp);
     static constexpr const char* SOCKET_PATH = "/var/run/rawaccel.sock";

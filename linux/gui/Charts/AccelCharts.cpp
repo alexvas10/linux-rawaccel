@@ -59,6 +59,18 @@ void AccelCharts::addLiveDot(const QPointF& pt) {
     sensitivity_->setDot(pt);
 }
 
+void AccelCharts::setLogScaleX(bool log_x) {
+    sensitivity_->setLogScaleX(log_x);
+    velocity_->setLogScaleX(log_x);
+    gain_->setLogScaleX(log_x);
+}
+
+void AccelCharts::applyTheme(bool dark) {
+    sensitivity_->applyTheme(dark);
+    velocity_->applyTheme(dark);
+    gain_->applyTheme(dark);
+}
+
 void AccelCharts::clearDots() {
     sensitivity_->clearDot();
     velocity_->clearDot();

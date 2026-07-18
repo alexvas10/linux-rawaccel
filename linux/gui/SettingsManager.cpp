@@ -123,39 +123,63 @@ static rawaccel::accel_args accel_args_from_json(const nlohmann::json& j) {
     return a;
 }
 
-nlohmann::json profileToJson(const rawaccel::modifier_settings& settings) {
+nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
+                             const nlohmann::json& base) {
     const auto& prof = settings.prof;
-    char name_buf[rawaccel::MAX_NAME_LEN * 4] = {};
-    std::wcstombs(name_buf, prof.name, sizeof(name_buf) - 1);
 
-    nlohmann::json jp;
-    jp["name"] = std::string(name_buf);
+    // Start from the previously loaded document so anything without a GUI
+    // control survives an Apply. Widget-backed keys are overwritten below;
+    // hidden keys are only filled in when absent.
+    nlohmann::json root = base.is_object() ? base : nlohmann::json::object();
+    nlohmann::json* cfg = &root;
+    if (root.contains("Driver settings")) cfg = &root["Driver settings"];
+
+    if (!cfg->contains("### Accel modes ###"))
+        (*cfg)["### Accel modes ###"] = "classic | jump | natural | synchronous | power | lut | noaccel";
+    if (!cfg->contains("### Cap modes ###"))
+        (*cfg)["### Cap modes ###"] = "in_out | input | output";
+    if (!cfg->contains("version"))
+        (*cfg)["version"] = "1.7.1";
+    if (!cfg->contains("defaultDeviceConfig"))
+        (*cfg)["defaultDeviceConfig"] = {{"disable",false},{"setExtraInfo",false},{"dpi",0},{"pollingRate",0}};
+    if (!cfg->contains("devices") || !(*cfg)["devices"].is_array())
+        (*cfg)["devices"] = nlohmann::json::array();
+    if (!cfg->contains("profiles") || !(*cfg)["profiles"].is_array() || (*cfg)["profiles"].empty())
+        (*cfg)["profiles"] = nlohmann::json::array({nlohmann::json::object()});
+
+    nlohmann::json& jp = (*cfg)["profiles"][0];
+    if (!jp.is_object()) jp = nlohmann::json::object();
+
+    if (!jp.contains("name")) {
+        char name_buf[rawaccel::MAX_NAME_LEN * 4] = {};
+        std::wcstombs(name_buf, prof.name, sizeof(name_buf) - 1);
+        jp["name"] = std::string(name_buf);
+    }
     jp["Stretches domain for horizontal vs vertical inputs"] = {{"x", prof.domain_weights.x}, {"y", prof.domain_weights.y}};
     jp["Stretches accel range for horizontal vs vertical inputs"] = {{"x", prof.range_weights.x}, {"y", prof.range_weights.y}};
     jp["Whole or horizontal accel parameters"] = accel_args_to_json(prof.accel_x);
     jp["Vertical accel parameters"]            = accel_args_to_json(prof.accel_y);
-    jp["Input speed calculation parameters"]   = {
-        {"Whole/combined accel (set false for 'by component' mode)", prof.speed_processor_args.whole},
-        {"lpNorm", prof.speed_processor_args.lp_norm},
-        {"Time in ms after which an input is weighted at half its original value.", prof.speed_processor_args.input_speed_smooth_halflife},
-        {"Time in ms after which scale is weighted at half its original value.",    prof.speed_processor_args.scale_smooth_halflife},
-        {"Time in ms after which an output is weighted at half its original value.", prof.speed_processor_args.output_speed_smooth_halflife},
-    };
+
+    nlohmann::json& sp = jp["Input speed calculation parameters"];
+    if (!sp.is_object()) sp = nlohmann::json::object();
+    sp["Whole/combined accel (set false for 'by component' mode)"] = prof.speed_processor_args.whole;
+    sp["lpNorm"] = prof.speed_processor_args.lp_norm;
+    for (const char* key : {
+            "Time in ms after which an input is weighted at half its original value.",
+            "Time in ms after which scale is weighted at half its original value.",
+            "Time in ms after which an output is weighted at half its original value."})
+        if (!sp.contains(key)) sp[key] = 0.0;
+
     jp["Output DPI"]                                        = prof.output_dpi;
     jp["Y/X output DPI ratio (vertical sens multiplier)"]  = prof.yx_output_dpi_ratio;
-    jp["L/R output DPI ratio (left sens multiplier)"]      = prof.lr_output_dpi_ratio;
-    jp["U/D output DPI ratio (up sens multiplier)"]        = prof.ud_output_dpi_ratio;
+    if (!jp.contains("L/R output DPI ratio (left sens multiplier)"))
+        jp["L/R output DPI ratio (left sens multiplier)"] = prof.lr_output_dpi_ratio;
+    if (!jp.contains("U/D output DPI ratio (up sens multiplier)"))
+        jp["U/D output DPI ratio (up sens multiplier)"] = prof.ud_output_dpi_ratio;
     jp["Degrees of rotation"]                               = prof.degrees_rotation;
     jp["Degrees of angle snapping"]                         = prof.degrees_snap;
     jp["Input Speed Cap"]                                   = prof.speed_max;
 
-    nlohmann::json root;
-    root["### Accel modes ###"] = "classic | jump | natural | synchronous | power | lut | noaccel";
-    root["### Cap modes ###"]   = "in_out | input | output";
-    root["version"]             = "1.7.1";
-    root["defaultDeviceConfig"] = {{"disable",false},{"setExtraInfo",false},{"dpi",0},{"pollingRate",0}};
-    root["profiles"]            = nlohmann::json::array({jp});
-    root["devices"]             = nlohmann::json::array();
     return root;
 }
 
@@ -191,6 +215,12 @@ rawaccel::modifier_settings profileFromJson(const nlohmann::json& j) {
         const auto& sp = jp["Input speed calculation parameters"];
         prof.speed_processor_args.whole    = sp.value("Whole/combined accel (set false for 'by component' mode)", true);
         prof.speed_processor_args.lp_norm  = sp.value("lpNorm", 2.0);
+        prof.speed_processor_args.input_speed_smooth_halflife =
+            sp.value("Time in ms after which an input is weighted at half its original value.", 0.0);
+        prof.speed_processor_args.scale_smooth_halflife =
+            sp.value("Time in ms after which scale is weighted at half its original value.", 0.0);
+        prof.speed_processor_args.output_speed_smooth_halflife =
+            sp.value("Time in ms after which an output is weighted at half its original value.", 0.0);
     }
 
     prof.output_dpi          = jp.value("Output DPI", rawaccel::NORMALIZED_DPI);
