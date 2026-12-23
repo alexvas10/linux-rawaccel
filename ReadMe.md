@@ -1,25 +1,30 @@
-# Raw Accel - linux port
+# Raw Accel for Linux
 
-Raw Accel is a mouse acceleration tool that allows for the acceleration of mouse input in the raw input stream. Originally a Windows-only driver, it has now been ported to Linux with full feature parity.
+Mouse acceleration for Linux, using the acceleration code from [Raw Accel](https://github.com/RawAccelOfficial/rawaccel), the Windows mouse acceleration driver. It runs as a background daemon (`rawacceld`) with a Qt6 GUI for editing your curve.
 
-## 🐧 Linux Support
+> **This is an unofficial port.** It is not affiliated with or supported by the Raw Accel developers. Please report Linux problems here, not to the original project. Looking for the Windows version? Get it from [RawAccelOfficial/rawaccel](https://github.com/RawAccelOfficial/rawaccel).
 
-A feature-complete Linux port is available in the `linux/` directory. It consists of a C++ daemon (`rawacceld`) that runs at boot via systemd, and a Qt6 GUI for configuration.
+## Features
 
-### Features
-- **Identical Math:** Uses the exact same C++ acceleration logic as the Windows version.
-- **Settings Compatible:** Your `settings.json` from Windows works 100% unchanged on Linux.
-- **Low Latency:** Daemon runs with real-time CPU scheduling (`SCHED_FIFO`) using `libevdev` and `uinput`.
-- **Full GUI:** Qt6-based grapher with live charts and profiles.
-- **Auto-start:** Daemon starts at boot automatically via systemd. GUI is run manually when needed.
+- **Same acceleration code as Windows:** Classic, Jump, Natural, Synchronous, Power and lookup table modes, plus rotation, angle snapping and anisotropy.
+- **Uses your Windows settings:** copy `settings.json` to `/etc/rawaccel/settings.json`. Invalid settings are rejected with a message instead of being applied.
+- **Per-device settings:** give each mouse its own profile, DPI and polling rate.
+- **No kernel module:** works through `libevdev` and `uinput`, so nothing needs rebuilding after a kernel update.
+- **GUI with live charts** for sensitivity, velocity and gain.
+- **Starts at boot** through systemd, with real-time scheduling to keep latency low.
+
+### Differences from Windows
+
+- The GUI edits the first profile only. Other profiles and per-device settings are kept, but you edit them in `settings.json`.
+- The Windows driver is signed and designed with anti-cheat in mind. **That does not carry over to this port**, which creates a virtual mouse. Check the rules of the games you play.
 
 ---
 
-### Installation
+## Installation
 
 There are two install paths depending on your distro.
 
-#### Option A — Pre-built Binary (Arch Linux / Manjaro only)
+### Option A — Pre-built Binary (Arch Linux / Manjaro only)
 
 Download `rawaccel-linux-x64.tar.gz` from the [Releases](../../releases) page, extract it, and run:
 
@@ -33,7 +38,7 @@ sudo ./install-binary.sh
 
 ---
 
-#### Option B — Build from Source (All Distros)
+### Option B — Build from Source (All Distros)
 
 **Step 1 — Install build dependencies for your distro:**
 
@@ -47,8 +52,8 @@ sudo ./install-binary.sh
 **Step 2 — Clone and install:**
 
 ```bash
-git clone https://github.com/alexvas10/rawaccel
-cd rawaccel/linux
+git clone https://github.com/alexvas10/linux-rawaccel
+cd linux-rawaccel/linux
 sudo ./install/install.sh
 ```
 
@@ -56,7 +61,7 @@ The script builds, installs the daemon and GUI to `/usr/local/bin`, sets up the 
 
 ---
 
-#### Post-install (both options)
+### Post-install (both options)
 
 Add your user to the `input` group so the GUI can connect to the daemon:
 
@@ -72,7 +77,7 @@ rawaccel-gui
 
 ---
 
-### Important: Disable Compositor Acceleration
+## Important: Disable Compositor Acceleration
 
 If your mouse feels faster than expected after installing, your desktop environment is applying its own acceleration curve **on top of** rawaccel's output. You must disable it.
 
@@ -102,7 +107,7 @@ xinput set-prop "rawaccel" "libinput Accel Profile Enabled" 0 1
 
 ---
 
-### Useful Commands
+## Useful Commands
 
 ```bash
 # Check daemon status
@@ -111,7 +116,7 @@ systemctl status rawaccel
 # View daemon logs live
 journalctl -u rawaccel -f
 
-# Restart daemon (e.g. after changing settings.json manually)
+# Restart daemon (not needed after editing settings.json; changes load automatically)
 sudo systemctl restart rawaccel
 
 # Settings file location
@@ -120,33 +125,47 @@ sudo systemctl restart rawaccel
 
 ---
 
-## 🪟 Windows Support
+## Multiple Mice and Profiles
 
-Raw Accel is a Windows 10 & Windows 11 x86-64 driver which allows for the acceleration of mouse input in the raw input stream. It started as a replacement for [InterAccel](https://github.com/KovaaK/InterAccel) and has been extended with more acceleration types, charts, and other features.
+Any mouse without its own entry uses the first profile and `defaultDeviceConfig`. To treat a mouse differently, add it to `devices` in `/etc/rawaccel/settings.json`:
 
-## Anti-Cheat Friendly
+```json
+"devices": [
+  {
+    "name": "Logitech G502",
+    "profile": "my second profile",
+    "id": "HID\\VID_046D&PID_C08B",
+    "config": {
+      "disable": false,
+      "DPI (normalizes input speed unit: counts/ms -> in/s)": 1600,
+      "Polling rate Hz (keep at 0 for automatic adjustment)": 0
+    }
+  }
+]
+```
 
-[Releases](https://github.com/a1xd/rawaccel/releases/latest) of the Raw Accel driver are signed and run in system space. Raw Accel only modifies mouse input by a constant set of formulas, and adds a one-second delay when changing settings in order to mitigate its abuse.
+An entry applies if either the vendor and product numbers in `id` or the exact `name` match, and the first match wins. Entries exported from Windows match by `id`. The daemon logs the name, numbers and chosen profile of every mouse it finds:
 
-## Getting Help
+```bash
+journalctl -u rawaccel | grep "using profile"
+```
 
-For an overview of everything Raw Accel has to offer, please see the [guide](doc/Guide.md). For questions, see the [FAQ](doc/FAQ.md) first.
+---
 
 ## Development
 
-Development of Raw Accel is ongoing. See "User Interface 2.0" below for work on next release. Bug reports and pull requests are always welcome.  Join [our Discord server](https://discord.gg/7pQh8zH) if you want to stay updated with releases or say hello.
+The port lives in `linux/`. `common/` holds the acceleration code shared with Raw Accel and is kept unmodified so upstream changes merge cleanly. The remaining directories are the original Windows sources.
 
-### User Interface 2.0
-The next release of Raw Accel is planned to have a new User Interface. Work for this is ongoing at https://github.com/RawAccelOfficial/rawaccel/tree/userinterface. Check out the ReadMe in that branch if interested in contributing.
+```bash
+cmake -S linux -B linux/build
+cmake --build linux/build -j$(nproc)
+ctest --test-dir linux/build --output-on-failure
+```
 
-## External Websites
-Raw Accel has moved from its old home at https://github.com/a1xd/rawaccel to https://github.com/RawAccelOfficial/rawaccel. (If you are unsure, you can check that the original link redirects to the new one.)  
-The latest version of Raw Accel is always hosted [here on github](https://github.com/RawAccelOfficial/rawaccel). There is no other site or mirror where you can be sure get official versions of Raw Accel.   
-Raw Accel is not affiliated with any external websites, such as rawaccel.net or rawaccel.com. If Raw Accel ever were to be affiliated with an external site, it would be mentioned here on github first.
+For what each acceleration setting does, see the original [guide](doc/Guide.md) and [FAQ](doc/FAQ.md). Both were written for Windows. Changes to the port are listed in the [changelog](linux/CHANGELOG.md).
 
 ## Credits
-simon - Driver & Acceleration Logic  
-\_m00se\_ - GUI, Gain features, Acceleration types  
-Sidiouth  - Primary tester and sounding board  
-TauntyArmordillo - Originator of the ideas behind Synchronous and Natural curve types
-Kovaak - Brought us together
+
+Raw Accel was created by simon (driver and acceleration logic) and \_m00se\_ (GUI, gain features, acceleration types), with Sidiouth (primary tester and sounding board), TauntyArmordillo (originator of the ideas behind the Synchronous and Natural curve types) and Kovaak (brought them together).
+
+Released under the [MIT License](LICENSE).

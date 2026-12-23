@@ -1,8 +1,8 @@
 #include "DeviceManager.hpp"
+#include "DeviceResolver.hpp"
 
 #include <chrono>
 #include <cstring>
-#include <cwchar>
 #include <set>
 #include <stdexcept>
 #include <fcntl.h>
@@ -15,18 +15,10 @@
 
 namespace rawaccel_linux {
 
-static std::string wchar_to_utf8(const wchar_t* ws) {
-    char buf[1024] = {};
-    std::wcstombs(buf, ws, sizeof(buf) - 1);
-    return std::string(buf);
-}
-
 DeviceManager::DeviceManager(EventCallback event_cb)
     : event_cb_(std::move(event_cb))
 {
     virtual_mouse_ = std::make_unique<VirtualMouse>("rawaccel");
-
-    rawaccel::init_data(current_settings_.modifier);
 
     enumerate_devices();
 
@@ -59,10 +51,7 @@ void DeviceManager::apply_settings(const LoadedSettings& s) {
 
     std::lock_guard lock(devices_mutex_);
     for (auto& [path, dev] : devices_) {
-        if (dev) {
-            auto cfg = config_for_device(dev->device_name());
-            dev->update_settings(s.modifier, cfg);
-        }
+        if (dev) configure(*dev, s);
     }
 }
 
@@ -81,22 +70,13 @@ void DeviceManager::enumerate_devices() {
 }
 
 void DeviceManager::add_device(const std::string& path) {
-    rawaccel::modifier_settings ms;
-    rawaccel::device_config cfg;
-    {
-        std::lock_guard lock(settings_mutex_);
-        ms  = current_settings_.modifier;
-        // cfg determined below after we know device name
-    }
-
     auto dev = std::make_unique<MouseDevice>(path, *virtual_mouse_, event_cb_);
     if (!dev->is_mouse()) return;
 
     {
         std::lock_guard lock(settings_mutex_);
-        cfg = config_for_device(dev->device_name());
+        configure(*dev, current_settings_);
     }
-    dev->update_settings(ms, cfg);
 
     std::lock_guard lock(devices_mutex_);
     devices_[path] = std::move(dev);
@@ -195,13 +175,15 @@ void DeviceManager::reenumerate_all() {
             mouse_count());
 }
 
-rawaccel::device_config DeviceManager::config_for_device(const std::string& dev_name) const {
-    for (const auto& ds : current_settings_.devices) {
-        std::string n = wchar_to_utf8(ds.name);
-        if (n == dev_name)
-            return ds.config;
-    }
-    return current_settings_.default_device_cfg;
+void DeviceManager::configure(MouseDevice& dev, const LoadedSettings& s) const {
+    const auto name = dev.device_name();
+    const auto resolved = resolve_device(s, name, dev.vendor_id(), dev.product_id());
+    dev.update_settings(*resolved.modifier, resolved.config);
+
+    // The name and id are what a "devices" entry needs to target this mouse
+    fprintf(stderr, "rawacceld: '%s' (VID_%04X&PID_%04X) using profile '%s'\n",
+            name.c_str(), dev.vendor_id(), dev.product_id(),
+            wchar_to_utf8(resolved.modifier->prof.name).c_str());
 }
 
 } // namespace rawaccel_linux

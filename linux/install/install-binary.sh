@@ -26,14 +26,14 @@ fi
 echo "==> Creating settings directory..."
 mkdir -p /etc/rawaccel
 
-echo "==> Enabling and starting daemon..."
-systemctl daemon-reload
-systemctl enable rawaccel
-systemctl start rawaccel
-
 echo "==> Loading uinput module..."
 modprobe uinput
 echo "uinput" > /etc/modules-load.d/rawaccel.conf
+
+echo "==> Enabling and starting daemon..."
+systemctl daemon-reload
+systemctl enable rawaccel
+systemctl restart rawaccel
 
 echo ""
 echo "==> Installation complete!"

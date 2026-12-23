@@ -2,6 +2,7 @@
 
 #include "shared/compat.hpp"
 #include "rawaccel.hpp"
+#include "DeviceResolver.hpp"
 #include "VirtualMouse.hpp"
 
 #include <atomic>
@@ -33,6 +34,8 @@ public:
     bool is_mouse() const { return is_mouse_; }
     const std::string& path() const { return path_; }
     std::string device_name() const;
+    unsigned vendor_id() const;
+    unsigned product_id() const;
 
     void update_settings(const rawaccel::modifier_settings& settings,
                          const rawaccel::device_config& config);
@@ -50,7 +53,7 @@ private:
 
     mutable std::shared_mutex settings_mutex_;
     rawaccel::modifier_settings settings_;
-    rawaccel::device_config dev_cfg_;
+    InputParams input_;
     rawaccel::modifier modifier_;
     rawaccel::speed_processor speed_proc_;
 

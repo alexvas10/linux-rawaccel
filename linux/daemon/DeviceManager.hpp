@@ -48,7 +48,7 @@ private:
     void run_hotplug_loop();
     void reenumerate_all();
 
-    rawaccel::device_config config_for_device(const std::string& dev_name) const;
+    void configure(MouseDevice& dev, const LoadedSettings& s) const;
 };
 
 } // namespace rawaccel_linux

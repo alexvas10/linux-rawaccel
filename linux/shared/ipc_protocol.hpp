@@ -14,6 +14,9 @@ static constexpr const char* SOCKET_PATH = "/var/run/rawaccel.sock";
 
 // Wire format: [uint32 LE length][UTF-8 JSON body]
 
+// Far above any real settings document; stops a bad header from allocating gigabytes
+static constexpr uint32_t MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+
 inline void ipc_send(int fd, const nlohmann::json& j) {
     std::string body = j.dump();
     uint32_t len = static_cast<uint32_t>(body.size());
@@ -50,6 +53,8 @@ inline nlohmann::json ipc_recv(int fd) {
                  | (static_cast<uint32_t>(hdr[1]) << 8)
                  | (static_cast<uint32_t>(hdr[2]) << 16)
                  | (static_cast<uint32_t>(hdr[3]) << 24);
+
+    if (len > MAX_MESSAGE_SIZE) throw std::runtime_error("ipc_recv: message too large");
 
     std::string body(len, '\0');
     got = 0;

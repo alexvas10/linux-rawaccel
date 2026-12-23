@@ -4,6 +4,7 @@ set(DAEMON_SOURCES
     VirtualMouse.cpp
     MouseDevice.cpp
     DeviceManager.cpp
+    DeviceResolver.cpp
     IpcServer.cpp
 )
 

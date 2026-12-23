@@ -1,6 +1,9 @@
 #include "MouseDevice.hpp"
 
+#include <climits>
+#include <cmath>
 #include <cstring>
+#include <ctime>
 #include <stdexcept>
 #include <fcntl.h>
 #include <poll.h>
@@ -42,6 +45,10 @@ MouseDevice::MouseDevice(const std::string& path,
 
     if (!is_mouse_) return;
 
+    // Report intervals feed the speed calculation, so they must not follow
+    // wall-clock adjustments (NTP, manual changes)
+    libevdev_set_clock_id(dev_, CLOCK_MONOTONIC);
+
     // Grab device exclusively so X11/Wayland see only our virtual output
     if (libevdev_grab(dev_, LIBEVDEV_GRAB) < 0) {
         fprintf(stderr, "rawacceld: WARNING: could not grab %s (%s) — "
@@ -73,12 +80,20 @@ std::string MouseDevice::device_name() const {
     return {};
 }
 
+unsigned MouseDevice::vendor_id() const {
+    return dev_ ? libevdev_get_id_vendor(dev_) : 0;
+}
+
+unsigned MouseDevice::product_id() const {
+    return dev_ ? libevdev_get_id_product(dev_) : 0;
+}
+
 void MouseDevice::update_settings(const rawaccel::modifier_settings& settings,
                                    const rawaccel::device_config& config)
 {
     std::unique_lock lock(settings_mutex_);
     settings_ = settings;
-    dev_cfg_  = config;
+    input_    = make_input_params(config);
     reinit_modifier();
 }
 
@@ -155,32 +170,28 @@ void MouseDevice::run_loop() {
                 // All button events pass through verbatim
                 virtual_mouse_.emit_event(ev.type, ev.code, ev.value);
             } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                // Time every report, not just motion, as the Windows driver does.
+                // Before the first one the mouse was idle, so clamp to the maximum.
+                double measured_ms = HUGE_VAL;
+                if (has_last) {
+                    measured_ms = (ev.time.tv_sec - last_time.tv_sec) * 1000.0
+                                + (ev.time.tv_usec - last_time.tv_usec) / 1000.0;
+                }
+                last_time = ev.time;
+                has_last = true;
+
                 if (acc_x == 0 && acc_y == 0) {
                     // No motion this frame, but flush any pending button/wheel
                     // events emitted above — otherwise they sit unsynced until
                     // the next motion event happens to flush them.
                     virtual_mouse_.sync();
-                    has_last = false;
                     continue;
                 }
 
-                double delta_ms = 1.0; // Default to 1ms if no timing info
-                if (has_last) {
-                    delta_ms = (ev.time.tv_sec - last_time.tv_sec) * 1000.0
-                             + (ev.time.tv_usec - last_time.tv_usec) / 1000.0;
-                }
-                last_time = ev.time;
-                has_last = true;
-
-                // Clamp timing
+                double delta_ms;
                 {
                     std::shared_lock lock(settings_mutex_);
-                    double mn = dev_cfg_.clamp.min;
-                    double mx = dev_cfg_.clamp.max;
-                    if (mn <= 0) mn = rawaccel::DEFAULT_TIME_MIN;
-                    if (mx <= 0) mx = rawaccel::DEFAULT_TIME_MAX;
-                    if (delta_ms < mn) delta_ms = mn;
-                    if (delta_ms > mx) delta_ms = mx;
+                    delta_ms = input_.report_time(measured_ms);
                 }
 
                 if (event_cb_) event_cb_(acc_x, acc_y, delta_ms);
@@ -196,26 +207,29 @@ done:
 }
 
 void MouseDevice::process_event(int raw_x, int raw_y, double delta_ms) {
-    vec2d in_out{static_cast<double>(raw_x),
-                 static_cast<double>(raw_y)};
+    int emit_x = raw_x;
+    int emit_y = raw_y;
 
-    double dpi_factor = 1.0;
     {
         std::shared_lock lock(settings_mutex_);
-        if (dev_cfg_.dpi > 0)
-            dpi_factor = static_cast<double>(dev_cfg_.dpi) / rawaccel::NORMALIZED_DPI;
+        if (input_.enabled) {
+            vec2d in_out{static_cast<double>(raw_x),
+                         static_cast<double>(raw_y)};
+            modifier_.modify(in_out, speed_proc_, settings_, input_.dpi_factor, delta_ms);
 
-        if (!dev_cfg_.disable)
-            modifier_.modify(in_out, speed_proc_, settings_, dpi_factor, delta_ms);
+            const double x = in_out.x + frac_x_;
+            const double y = in_out.y + frac_y_;
+
+            // Pass the raw input through rather than let a NaN or overflow
+            // reach the cursor and stick in the carry (false for NaN)
+            if (std::fabs(x) < INT_MAX && std::fabs(y) < INT_MAX) {
+                emit_x = static_cast<int>(x);
+                emit_y = static_cast<int>(y);
+                frac_x_ = x - emit_x;
+                frac_y_ = y - emit_y;
+            }
+        }
     }
-
-    frac_x_ += in_out.x;
-    frac_y_ += in_out.y;
-
-    int emit_x = static_cast<int>(frac_x_);
-    int emit_y = static_cast<int>(frac_y_);
-    frac_x_ -= emit_x;
-    frac_y_ -= emit_y;
 
     if (emit_x || emit_y)
         virtual_mouse_.emit_motion(emit_x, emit_y);

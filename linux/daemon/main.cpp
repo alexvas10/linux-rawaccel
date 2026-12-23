@@ -15,6 +15,8 @@
 #include <sys/inotify.h>
 #include <sys/stat.h>
 
+static constexpr const char* SETTINGS_DIR  = "/etc/rawaccel";
+static constexpr const char* SETTINGS_FILE = "settings.json";
 static constexpr const char* SETTINGS_PATH = "/etc/rawaccel/settings.json";
 
 static std::atomic<bool> g_running{true};
@@ -51,13 +53,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::setlocale(LC_ALL, "");
+    // stdout is block-buffered under systemd, which would hold messages back until exit
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+
+    // Settings are UTF-8, but the service usually starts without a locale set
+    if (!std::setlocale(LC_CTYPE, "C.UTF-8")) std::setlocale(LC_CTYPE, "");
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_signal);
     signal(SIGINT,  on_signal);
 
     // Create settings directory
-    mkdir("/etc/rawaccel", 0755);
+    mkdir(SETTINGS_DIR, 0755);
 
     // Load initial settings
     rawaccel_linux::LoadedSettings settings;
@@ -125,19 +131,15 @@ int main(int argc, char** argv) {
     ipc_ptr.store(&ipc_server, std::memory_order_release);
     printf("rawacceld: listening on %s\n", rawaccel_ipc::SOCKET_PATH);
 
-    // Watch settings file for live reload
+    // Watch the directory for live reload: editors that save by renaming a new
+    // file into place would silently drop a watch on the file itself
     int inotify_fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
     int inotify_wd = -1;
-    if (inotify_fd >= 0) {
-        inotify_wd = inotify_add_watch(inotify_fd, SETTINGS_PATH, IN_CLOSE_WRITE | IN_MOVED_TO);
-        if (inotify_wd < 0) {
-            // File may not exist yet — watch parent directory
-            inotify_wd = inotify_add_watch(inotify_fd, "/etc/rawaccel", IN_CLOSE_WRITE | IN_MOVED_TO);
-        }
-    }
+    if (inotify_fd >= 0)
+        inotify_wd = inotify_add_watch(inotify_fd, SETTINGS_DIR, IN_CLOSE_WRITE | IN_MOVED_TO);
 
     // Main loop — wait for settings file changes or signals
-    char inotify_buf[1024] __attribute__((aligned(__alignof__(struct inotify_event))));
+    char inotify_buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
 
     while (g_running) {
         fd_set fds;
@@ -150,7 +152,15 @@ int main(int argc, char** argv) {
                 : (usleep(200000), 0);
 
         if (n > 0 && inotify_fd >= 0 && FD_ISSET(inotify_fd, &fds)) {
-            read(inotify_fd, inotify_buf, sizeof(inotify_buf));
+            ssize_t len = read(inotify_fd, inotify_buf, sizeof(inotify_buf));
+            bool changed = false;
+            for (char* p = inotify_buf; len > 0 && p < inotify_buf + len; ) {
+                auto* ev = reinterpret_cast<struct inotify_event*>(p);
+                if (ev->len > 0 && strcmp(ev->name, SETTINGS_FILE) == 0) changed = true;
+                p += sizeof(struct inotify_event) + ev->len;
+            }
+            if (!changed) continue;
+
             try {
                 auto s = rawaccel_linux::load_settings_file(SETTINGS_PATH);
                 {

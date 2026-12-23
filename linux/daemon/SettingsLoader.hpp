@@ -3,7 +3,6 @@
 #include "shared/compat.hpp"
 #include "rawaccel.hpp"
 
-#include <functional>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -11,16 +10,18 @@
 namespace rawaccel_linux {
 
 struct LoadedSettings {
-    rawaccel::modifier_settings modifier;
+    // Never empty. The first profile applies to any device without its own.
+    std::vector<rawaccel::modifier_settings> profiles = std::vector<rawaccel::modifier_settings>(1);
     rawaccel::device_config default_device_cfg;
     std::vector<rawaccel::device_settings> devices;
     std::string version;
 };
 
 // Load settings from a JSON string (Windows-compatible format).
-// On error, calls err_cb with a message and throws std::runtime_error.
-LoadedSettings settings_from_json(const std::string& json_str,
-                                  std::function<void(const std::string&)> err_cb = nullptr);
+// Throws std::exception if the JSON is malformed or any setting is invalid.
+LoadedSettings settings_from_json(const std::string& json_str);
+
+std::string wchar_to_utf8(const wchar_t* ws);
 
 // Serialize settings back to Windows-compatible JSON string.
 std::string settings_to_json(const LoadedSettings& s);

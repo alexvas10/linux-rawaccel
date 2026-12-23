@@ -60,6 +60,11 @@ IpcServer::~IpcServer() {
 }
 
 void IpcServer::broadcast_event(double x, double y, double time_ms) {
+    {
+        std::lock_guard lock(subscribers_mutex_);
+        if (subscriber_fds_.empty()) return;
+    }
+
     nlohmann::json msg;
     msg["type"] = "EVENT";
     msg["x"]    = x;
@@ -68,12 +73,11 @@ void IpcServer::broadcast_event(double x, double y, double time_ms) {
 
     std::string body = msg.dump();
     uint32_t len = static_cast<uint32_t>(body.size());
-    uint8_t hdr[4] = {
-        static_cast<uint8_t>(len & 0xFF),
-        static_cast<uint8_t>((len >> 8) & 0xFF),
-        static_cast<uint8_t>((len >> 16) & 0xFF),
-        static_cast<uint8_t>((len >> 24) & 0xFF),
-    };
+    // Header and body go out in one send, so a full buffer drops the whole event
+    // instead of leaving the subscriber with a header and no body
+    std::string frame;
+    for (int shift : {0, 8, 16, 24}) frame += static_cast<char>((len >> shift) & 0xFF);
+    frame += body;
 
     std::vector<int> dead;
     {
@@ -81,10 +85,8 @@ void IpcServer::broadcast_event(double x, double y, double time_ms) {
         for (int fd : subscriber_fds_) {
             // Non-blocking: if the GUI's receive buffer is full, drop this event
             // rather than stalling the daemon's per-device thread.
-            ssize_t r = send(fd, hdr, 4, MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (r == 4)
-                send(fd, body.data(), body.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
-            else if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            ssize_t r = send(fd, frame.data(), frame.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
                 dead.push_back(fd); // real error (EPIPE, ECONNRESET) — subscriber gone
         }
         for (int fd : dead) {

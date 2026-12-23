@@ -1,4 +1,5 @@
 #include "SettingsLoader.hpp"
+#include "rawaccel-validate.hpp"
 
 #include <cstring>
 #include <cwchar>
@@ -11,6 +12,18 @@ namespace rawaccel_linux {
 static void utf8_to_wchar(wchar_t* dst, size_t n, const std::string& src) {
     std::mbstowcs(dst, src.c_str(), n - 1);
     dst[n - 1] = L'\0';
+}
+
+std::string wchar_to_utf8(const wchar_t* ws) {
+    char buf[rawaccel::MAX_NAME_LEN * 4] = {};
+    std::wcstombs(buf, ws, sizeof(buf) - 1);
+    return std::string(buf);
+}
+
+// Missing and null strings both read as empty
+static std::string string_or_empty(const nlohmann::json& j, const char* key) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
 static rawaccel::accel_mode mode_from_string(const std::string& s) {
@@ -126,6 +139,51 @@ static rawaccel::device_config device_config_from_json(const nlohmann::json& j) 
     return c;
 }
 
+static rawaccel::profile profile_from_json(const nlohmann::json& jp) {
+    rawaccel::profile prof{};
+
+    if (jp.contains("name")) {
+        std::string n = jp["name"].get<std::string>();
+        utf8_to_wchar(prof.name, rawaccel::MAX_NAME_LEN, n);
+    }
+
+    const char* dom_key = "Stretches domain for horizontal vs vertical inputs";
+    const char* rng_key = "Stretches accel range for horizontal vs vertical inputs";
+    if (jp.contains(dom_key)) {
+        prof.domain_weights.x = jp[dom_key].value("x", 1.0);
+        prof.domain_weights.y = jp[dom_key].value("y", 1.0);
+    }
+    if (jp.contains(rng_key)) {
+        prof.range_weights.x = jp[rng_key].value("x", 1.0);
+        prof.range_weights.y = jp[rng_key].value("y", 1.0);
+    }
+    // Also support short form "domainXY" / "rangeXY"
+    if (jp.contains("domainXY")) {
+        prof.domain_weights.x = jp["domainXY"].value("x", 1.0);
+        prof.domain_weights.y = jp["domainXY"].value("y", 1.0);
+    }
+    if (jp.contains("rangeXY")) {
+        prof.range_weights.x = jp["rangeXY"].value("x", 1.0);
+        prof.range_weights.y = jp["rangeXY"].value("y", 1.0);
+    }
+
+    const char* ax_key = "Whole or horizontal accel parameters";
+    const char* ay_key = "Vertical accel parameters";
+    const char* sp_key = "Input speed calculation parameters";
+    if (jp.contains(ax_key)) prof.accel_x = accel_args_from_json(jp[ax_key]);
+    if (jp.contains(ay_key)) prof.accel_y = accel_args_from_json(jp[ay_key]);
+    if (jp.contains(sp_key)) prof.speed_processor_args = speed_args_from_json(jp[sp_key]);
+
+    prof.output_dpi           = jp.value("Output DPI", rawaccel::NORMALIZED_DPI);
+    prof.yx_output_dpi_ratio  = jp.value("Y/X output DPI ratio (vertical sens multiplier)", 1.0);
+    prof.lr_output_dpi_ratio  = jp.value("L/R output DPI ratio (left sens multiplier)", 1.0);
+    prof.ud_output_dpi_ratio  = jp.value("U/D output DPI ratio (up sens multiplier)", 1.0);
+    prof.degrees_rotation     = jp.value("Degrees of rotation", 0.0);
+    prof.degrees_snap         = jp.value("Degrees of angle snapping", 0.0);
+    prof.speed_max            = jp.value("Input Speed Cap", 0.0);
+    return prof;
+}
+
 static nlohmann::json accel_args_to_json(const rawaccel::accel_args& a) {
     nlohmann::json j;
     j["mode"] = mode_to_string(a.mode);
@@ -180,9 +238,30 @@ static nlohmann::json device_config_to_json(const rawaccel::device_config& c) {
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
-LoadedSettings settings_from_json(const std::string& json_str,
-                                  std::function<void(const std::string&)> err_cb)
-{
+// Applies the same checks as the Windows version; throws listing every problem.
+static void validate(const LoadedSettings& s) {
+    std::string errors;
+    auto collect = [&errors](const std::string& where) {
+        return [&errors, where](const char* msg) {
+            if (!errors.empty()) errors += "; ";
+            errors += where + ": " + msg;
+        };
+    };
+
+    for (const auto& ms : s.profiles)
+        rawaccel::valid(ms.prof, collect("profile '" + wchar_to_utf8(ms.prof.name) + "'"));
+
+    rawaccel::device_settings defaults{};
+    defaults.config = s.default_device_cfg;
+    rawaccel::valid(defaults, collect("default device config"));
+
+    for (const auto& ds : s.devices)
+        rawaccel::valid(ds, collect("device '" + wchar_to_utf8(ds.name) + "'"));
+
+    if (!errors.empty()) throw std::runtime_error(errors);
+}
+
+LoadedSettings settings_from_json(const std::string& json_str) {
     LoadedSettings out{};
     nlohmann::json root = nlohmann::json::parse(json_str);
 
@@ -199,89 +278,35 @@ LoadedSettings settings_from_json(const std::string& json_str,
     if (cfg->contains("defaultDeviceConfig"))
         out.default_device_cfg = device_config_from_json((*cfg)["defaultDeviceConfig"]);
 
-    // Load first profile (we handle single-profile for now, like Windows default)
-    rawaccel::profile& prof = out.modifier.prof;
-
     if (cfg->contains("profiles") && (*cfg)["profiles"].is_array() && !(*cfg)["profiles"].empty()) {
-        const auto& jp = (*cfg)["profiles"][0];
-
-        if (jp.contains("name")) {
-            std::string n = jp["name"].get<std::string>();
-            utf8_to_wchar(prof.name, rawaccel::MAX_NAME_LEN, n);
+        out.profiles.clear();
+        for (const auto& jp : (*cfg)["profiles"]) {
+            rawaccel::modifier_settings ms{};
+            ms.prof = profile_from_json(jp);
+            out.profiles.push_back(ms);
         }
-
-        const char* dom_key = "Stretches domain for horizontal vs vertical inputs";
-        const char* rng_key = "Stretches accel range for horizontal vs vertical inputs";
-        if (jp.contains(dom_key)) {
-            prof.domain_weights.x = jp[dom_key].value("x", 1.0);
-            prof.domain_weights.y = jp[dom_key].value("y", 1.0);
-        }
-        if (jp.contains(rng_key)) {
-            prof.range_weights.x = jp[rng_key].value("x", 1.0);
-            prof.range_weights.y = jp[rng_key].value("y", 1.0);
-        }
-        // Also support short form "domainXY" / "rangeXY"
-        if (jp.contains("domainXY")) {
-            prof.domain_weights.x = jp["domainXY"].value("x", 1.0);
-            prof.domain_weights.y = jp["domainXY"].value("y", 1.0);
-        }
-        if (jp.contains("rangeXY")) {
-            prof.range_weights.x = jp["rangeXY"].value("x", 1.0);
-            prof.range_weights.y = jp["rangeXY"].value("y", 1.0);
-        }
-
-        const char* ax_key = "Whole or horizontal accel parameters";
-        const char* ay_key = "Vertical accel parameters";
-        const char* sp_key = "Input speed calculation parameters";
-        if (jp.contains(ax_key)) prof.accel_x = accel_args_from_json(jp[ax_key]);
-        if (jp.contains(ay_key)) prof.accel_y = accel_args_from_json(jp[ay_key]);
-        if (jp.contains(sp_key)) prof.speed_processor_args = speed_args_from_json(jp[sp_key]);
-
-        prof.output_dpi           = jp.value("Output DPI", rawaccel::NORMALIZED_DPI);
-        prof.yx_output_dpi_ratio  = jp.value("Y/X output DPI ratio (vertical sens multiplier)", 1.0);
-        prof.lr_output_dpi_ratio  = jp.value("L/R output DPI ratio (left sens multiplier)", 1.0);
-        prof.ud_output_dpi_ratio  = jp.value("U/D output DPI ratio (up sens multiplier)", 1.0);
-        prof.degrees_rotation     = jp.value("Degrees of rotation", 0.0);
-        prof.degrees_snap         = jp.value("Degrees of angle snapping", 0.0);
-        prof.speed_max            = jp.value("Input Speed Cap", 0.0);
     }
 
     if (cfg->contains("devices") && (*cfg)["devices"].is_array()) {
         for (const auto& jd : (*cfg)["devices"]) {
             rawaccel::device_settings ds{};
-            if (jd.contains("name")) {
-                auto n = jd["name"].get<std::string>();
-                utf8_to_wchar(ds.name, rawaccel::MAX_NAME_LEN, n);
-            }
-            if (jd.contains("profile")) {
-                auto p = jd["profile"].get<std::string>();
-                utf8_to_wchar(ds.profile, rawaccel::MAX_NAME_LEN, p);
-            }
-            if (jd.contains("id")) {
-                auto id = jd["id"].get<std::string>();
-                utf8_to_wchar(ds.id, rawaccel::MAX_DEV_ID_LEN, id);
-            }
+            utf8_to_wchar(ds.name,    rawaccel::MAX_NAME_LEN,   string_or_empty(jd, "name"));
+            utf8_to_wchar(ds.profile, rawaccel::MAX_NAME_LEN,   string_or_empty(jd, "profile"));
+            utf8_to_wchar(ds.id,      rawaccel::MAX_DEV_ID_LEN, string_or_empty(jd, "id"));
             if (jd.contains("config"))
                 ds.config = device_config_from_json(jd["config"]);
             out.devices.push_back(ds);
         }
     }
 
-    rawaccel::init_data(out.modifier);
-
-    (void)err_cb;
+    validate(out);
+    for (auto& ms : out.profiles) rawaccel::init_data(ms);
     return out;
 }
 
-std::string settings_to_json(const LoadedSettings& s) {
-    const auto& prof = s.modifier.prof;
-
-    // Reconstruct profile name from wchar_t
-    char name_buf[rawaccel::MAX_NAME_LEN * 4] = {};
-    std::wcstombs(name_buf, prof.name, sizeof(name_buf) - 1);
-
+static nlohmann::json profile_to_json(const rawaccel::profile& prof) {
     nlohmann::json profile;
-    profile["name"] = std::string(name_buf);
+    profile["name"] = wchar_to_utf8(prof.name);
     profile["Stretches domain for horizontal vs vertical inputs"] = {
         {"x", prof.domain_weights.x}, {"y", prof.domain_weights.y}
     };
@@ -298,19 +323,19 @@ std::string settings_to_json(const LoadedSettings& s) {
     profile["Degrees of rotation"]                                 = prof.degrees_rotation;
     profile["Degrees of angle snapping"]                           = prof.degrees_snap;
     profile["Input Speed Cap"]                                     = prof.speed_max;
+    return profile;
+}
+
+std::string settings_to_json(const LoadedSettings& s) {
+    nlohmann::json profiles = nlohmann::json::array();
+    for (const auto& ms : s.profiles) profiles.push_back(profile_to_json(ms.prof));
 
     nlohmann::json devices = nlohmann::json::array();
     for (const auto& ds : s.devices) {
-        char nbuf[rawaccel::MAX_NAME_LEN * 4] = {};
-        char pbuf[rawaccel::MAX_NAME_LEN * 4] = {};
-        char ibuf[rawaccel::MAX_DEV_ID_LEN * 4] = {};
-        std::wcstombs(nbuf, ds.name,    sizeof(nbuf) - 1);
-        std::wcstombs(pbuf, ds.profile, sizeof(pbuf) - 1);
-        std::wcstombs(ibuf, ds.id,      sizeof(ibuf) - 1);
         nlohmann::json jd;
-        jd["name"]    = std::string(nbuf);
-        jd["profile"] = std::string(pbuf);
-        jd["id"]      = std::string(ibuf);
+        jd["name"]    = wchar_to_utf8(ds.name);
+        jd["profile"] = wchar_to_utf8(ds.profile);
+        jd["id"]      = wchar_to_utf8(ds.id);
         jd["config"]  = device_config_to_json(ds.config);
         devices.push_back(jd);
     }
@@ -320,7 +345,7 @@ std::string settings_to_json(const LoadedSettings& s) {
     root["### Cap modes ###"]   = "in_out | input | output";
     root["version"]             = s.version.empty() ? "1.7.1" : s.version;
     root["defaultDeviceConfig"] = device_config_to_json(s.default_device_cfg);
-    root["profiles"]            = nlohmann::json::array({profile});
+    root["profiles"]            = profiles;
     root["devices"]             = devices;
 
     return root.dump(2);
@@ -332,7 +357,7 @@ LoadedSettings load_settings_file(const std::string& path) {
         // Return defaults
         LoadedSettings s{};
         s.version = "1.7.1";
-        rawaccel::init_data(s.modifier);
+        rawaccel::init_data(s.profiles.front());
         return s;
     }
     std::string content((std::istreambuf_iterator<char>(f)),
