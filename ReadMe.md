@@ -6,16 +6,17 @@ Mouse acceleration for Linux, using the acceleration code from [Raw Accel](https
 
 ## Features
 
-- **Same acceleration code as Windows:** Classic, Jump, Natural, Synchronous, Power and lookup table modes, plus rotation, angle snapping and anisotropy.
+- **Same acceleration code as Windows:** Linear, Classic, Jump, Natural, Synchronous, Power and lookup table modes, plus rotation, angle snapping and anisotropy.
 - **Uses your Windows settings:** copy `settings.json` to `/etc/rawaccel/settings.json`. Invalid settings are rejected with a message instead of being applied.
-- **Per-device settings:** give each mouse its own profile, DPI and polling rate.
+- **Per-device settings:** set the DPI and polling rate of each mouse, or turn acceleration off for it, under Advanced → Device Menu.
 - **No kernel module:** works through `libevdev` and `uinput`, so nothing needs rebuilding after a kernel update.
-- **GUI with live charts** for sensitivity, velocity and gain.
+- **The same GUI as Windows:** the same options, menus and charts, and it reads Windows theme files.
 - **Starts at boot** through systemd, with real-time scheduling to keep latency low.
 
 ### Differences from Windows
 
-- The GUI edits the first profile only. Other profiles and per-device settings are kept, but you edit them in `settings.json`.
+- The daemon loads your settings at boot, so Reset turns acceleration off only until you apply again or the daemon restarts.
+- The GUI has a few extras: angle snapping and the input speed cap (under More), a log-scale chart axis, and a theme that follows your desktop.
 - The Windows driver is signed and designed with anti-cheat in mind. **That does not carry over to this port**, which creates a virtual mouse. Check the rules of the games you play.
 
 ---
@@ -127,7 +128,9 @@ sudo systemctl restart rawaccel
 
 ## Multiple Mice and Profiles
 
-Any mouse without its own entry uses the first profile and `defaultDeviceConfig`. To treat a mouse differently, add it to `devices` in `/etc/rawaccel/settings.json`:
+To change the DPI or polling rate of one mouse, or turn acceleration off for it, open **Advanced → Device Menu** in the GUI, select the mouse and tick **Override defaults**.
+
+As on Windows, the GUI edits the first profile, and any mouse without its own entry uses it. To give a mouse a different profile, edit its entry in `/etc/rawaccel/settings.json`:
 
 ```json
 "devices": [
@@ -149,6 +152,12 @@ An entry applies if either the vendor and product numbers in `id` or the exact `
 ```bash
 journalctl -u rawaccel | grep "using profile"
 ```
+
+---
+
+## Themes
+
+Pick a theme from the **Themes** menu. To make your own, copy one of the files in `~/.config/rawaccel/themes`, change its name and colors, and restart the GUI. Themes made for the Windows version work too.
 
 ---
 

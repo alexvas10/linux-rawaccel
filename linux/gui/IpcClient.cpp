@@ -5,7 +5,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-IpcClient::IpcClient(QObject* parent) : QObject(parent) {
+IpcClient::IpcClient(QObject* parent, const QString& socket_path)
+    : QObject(parent), socket_path_(socket_path)
+{
     reconnect_timer_ = new QTimer(this);
     reconnect_timer_->setInterval(5000);
     connect(reconnect_timer_, &QTimer::timeout, this, &IpcClient::tryConnect);
@@ -34,64 +36,30 @@ bool IpcClient::do_request(const nlohmann::json& req, nlohmann::json& resp) {
 
     struct sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    std::strncpy(addr.sun_path, socket_path_.toLocal8Bit().constData(), sizeof(addr.sun_path) - 1);
 
     if (::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
         ::close(fd); return false;
     }
 
-    // Send length-prefixed JSON request
-    std::string body = req.dump();
-    uint32_t len = static_cast<uint32_t>(body.size());
-    uint8_t hdr[4] = {
-        uint8_t(len & 0xFF), uint8_t((len >> 8) & 0xFF),
-        uint8_t((len >> 16) & 0xFF), uint8_t((len >> 24) & 0xFF)
-    };
-    auto send_all = [fd](const void* buf, size_t n) -> bool {
-        const char* p = static_cast<const char*>(buf);
-        while (n > 0) {
-            ssize_t r = ::send(fd, p, n, MSG_NOSIGNAL);
-            if (r <= 0) return false;
-            p += r; n -= static_cast<size_t>(r);
-        }
-        return true;
-    };
-    if (!send_all(hdr, 4) || !send_all(body.data(), body.size())) {
-        ::close(fd); return false;
-    }
-
-    // Read length-prefixed JSON response
-    auto recv_all = [fd](void* buf, size_t n) -> bool {
-        char* p = static_cast<char*>(buf);
-        while (n > 0) {
-            ssize_t r = ::recv(fd, p, n, 0);
-            if (r <= 0) return false;
-            p += r; n -= static_cast<size_t>(r);
-        }
-        return true;
-    };
-    uint8_t rhdr[4];
-    if (!recv_all(rhdr, 4)) { ::close(fd); return false; }
-    uint32_t rlen = uint32_t(rhdr[0]) | (uint32_t(rhdr[1]) << 8)
-                  | (uint32_t(rhdr[2]) << 16) | (uint32_t(rhdr[3]) << 24);
-    std::string rbody(rlen, '\0');
-    if (!recv_all(rbody.data(), rlen)) { ::close(fd); return false; }
-
+    bool ok = true;
     try {
-        resp = nlohmann::json::parse(rbody);
-        ::close(fd);
-        return true;
-    } catch (...) {
-        ::close(fd);
-        return false;
+        rawaccel_ipc::ipc_send(fd, req);
+        resp = rawaccel_ipc::ipc_recv(fd);
+    } catch (const std::exception&) {
+        ok = false;
     }
+    ::close(fd);
+    return ok;
 }
 
-nlohmann::json IpcClient::readSettings() {
-    nlohmann::json req{{"cmd","READ"}}, resp;
-    if (!do_request(req, resp)) { active_devices_ = -1; return {}; }
-    active_devices_ = resp.value("active_devices", -1);
-    return resp.value("settings", nlohmann::json{});
+bool IpcClient::readState(DaemonState& state) {
+    nlohmann::json resp;
+    if (!do_request({{"cmd", "READ"}}, resp) || !resp.contains("settings")) return false;
+    state.settings = resp["settings"];
+    state.saved    = resp.value("saved", state.settings);
+    state.devices  = resp.value("devices", nlohmann::json::array());
+    return true;
 }
 
 std::string IpcClient::writeSettings(const nlohmann::json& settings) {
@@ -99,6 +67,13 @@ std::string IpcClient::writeSettings(const nlohmann::json& settings) {
     if (!do_request(req, resp)) return "Daemon not running";
     if (resp.value("type","") == "ERROR")
         return resp.value("message", "Unknown error");
+    return {};
+}
+
+std::string IpcClient::reset() {
+    nlohmann::json resp;
+    if (!do_request({{"cmd", "RESET"}}, resp))
+        return "The daemon did not respond. It may not be running, or it may be an older version.";
     return {};
 }
 
@@ -118,7 +93,7 @@ void IpcClient::stopSubscription() {
 void IpcClient::tryConnect() {
     if (sub_socket_->state() != QLocalSocket::UnconnectedState) return;
 
-    sub_socket_->connectToServer(SOCKET_PATH);
+    sub_socket_->connectToServer(socket_path_);
     if (!sub_socket_->waitForConnected(500)) {
         emit connectionChanged(false);
         return;
@@ -151,12 +126,14 @@ void IpcClient::onSubDataReady() {
 
         try {
             auto msg = nlohmann::json::parse(body.constData(), body.constData() + body.size());
-            if (msg.value("type","") == "EVENT") {
-                emit mouseEventReceived(
-                    msg.value("x", 0.0),
-                    msg.value("y", 0.0),
-                    msg.value("time_ms", 1.0)
-                );
+            const std::string type = msg.value("type", "");
+            if (type == "EVENT") {
+                const double x = msg.value("x", 0.0), y = msg.value("y", 0.0);
+                emit mouseEventReceived({x, y, msg.value("out_x", x), msg.value("out_y", y),
+                                         msg.value("time_ms", 1.0), msg.value("dpi_factor", 1.0),
+                                         msg.value("normalized", false)});
+            } else if (type == "DEVICES") {
+                emit devicesChanged();
             }
         } catch (...) {}
     }

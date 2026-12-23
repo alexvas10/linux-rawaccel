@@ -3,75 +3,96 @@
 #include "shared/compat.hpp"
 #include "rawaccel-base.hpp"
 #include "Layouts/LayoutBase.hpp"
-#include "Options/OptionWidget.hpp"
 #include "Options/LutEditor.hpp"
+#include "Options/OptionWidget.hpp"
 
-#include <QWidget>
-#include <QComboBox>
 #include <QCheckBox>
-#include <QGroupBox>
-#include <QVBoxLayout>
+#include <QComboBox>
+#include <QLabel>
+#include <QWidget>
 
-// One acceleration axis panel (X or Y).
-// Equivalent to C# AccelTypeOptions + per-mode Layouts.
+// Cap type with its input/output caps, plus the slope those caps apply to.
+// Equivalent to C# CapOptions.
+class CapOptions : public QWidget {
+    Q_OBJECT
+public:
+    explicit CapOptions(const QString& slope_label, QWidget* parent = nullptr);
+
+    void setActiveValues(double slope, const vec2d& cap, rawaccel::cap_mode mode);
+
+    double slope() const { return slope_->value(); }
+    vec2d  cap() const   { return {in_->value(), out_->value()}; }
+    rawaccel::cap_mode mode() const;
+
+    QComboBox* typeCombo() const { return type_; }
+
+signals:
+    void modeChanged();
+
+private:
+    OptionWidget* slope_;
+    QComboBox*    type_;
+    QLabel*       type_active_;
+    OptionWidget* in_;
+    OptionWidget* out_;
+
+    void apply_layout();
+};
+
+// One set of acceleration settings (X or Y).
+// Equivalent to C# AccelOptionSet + AccelTypeOptions + per-mode Layouts.
 class AccelTypePanel : public QWidget {
     Q_OBJECT
 public:
-    explicit AccelTypePanel(const QString& title = "Acceleration", QWidget* parent = nullptr);
+    explicit AccelTypePanel(QWidget* parent = nullptr);
 
+    // Heading above the set; empty for none. `show_current` also labels the
+    // column of current values, for a set that isn't under the main heading.
+    void setTitle(const QString& title, bool show_current = false);
+
+    // Reads the fields the selected mode uses; the rest keep their defaults.
+    // Throws std::runtime_error if the look up table text is invalid.
     void fillArgs(rawaccel::accel_args& args) const;
-    void setArgs(const rawaccel::accel_args& args);
 
-    // Copy X layout/values to Y (used when "same for X and Y" is checked).
-    void copyFrom(const AccelTypePanel& other);
+    // Shows `args` as the current values and resets every field to them.
+    void setActiveValues(const rawaccel::accel_args& args);
 
-    bool isLogarithmic() const;
-
-signals:
-    void changed();
-
-private slots:
-    void onModeChanged(int index);
+    QComboBox* modeCombo() const { return mode_combo_; }
+    LutEditor* lutEditor() const { return lut_editor_; }
 
 private:
-    QGroupBox*   group_;
-    QComboBox*   mode_combo_;
-    QCheckBox*   gain_switch_;
+    QWidget*   header_;
+    QLabel*    title_;
+    QLabel*    current_;
+    QComboBox* mode_combo_;
+    QLabel*    mode_active_;
 
-    // Classic / Linear caps
-    QComboBox*    cap_type_classic_;
-    OptionWidget* in_cap_classic_;
-    OptionWidget* out_cap_classic_;
+    QWidget*   gain_row_;
+    QCheckBox* gain_switch_;
+    QLabel*    gain_active_;
 
-    // Power caps
-    QComboBox*    cap_type_power_;
-    OptionWidget* in_cap_power_;
-    OptionWidget* out_cap_power_;
-
-    // Jump caps
-    OptionWidget* in_jump_;
-    OptionWidget* out_jump_;
-
-    OptionWidget* input_offset_;
-    OptionWidget* output_offset_;
-    OptionWidget* accel_;
-    OptionWidget* scale_;
-    OptionWidget* exponent_classic_;
-    OptionWidget* exponent_power_;
+    CapOptions*   cap_classic_;
+    CapOptions*   cap_power_;
     OptionWidget* decay_rate_;
     OptionWidget* gamma_;
-    OptionWidget* motivity_;
     OptionWidget* smooth_;
+    OptionWidget* in_jump_;
+    OptionWidget* input_offset_;
     OptionWidget* limit_;
+    OptionWidget* motivity_;
+    OptionWidget* exponent_classic_;
+    OptionWidget* exponent_power_;
+    OptionWidget* out_jump_;
+    OptionWidget* output_offset_;
     OptionWidget* sync_speed_;
 
-    LutEditor*   lut_editor_;
+    QWidget*   lut_section_;
+    LutEditor* lut_editor_;
+    QComboBox* lut_apply_;
+    QLabel*    lut_apply_active_;
 
-    const ModeLayout* current_layout_ = &Layouts::Off;
+    const ModeLayout* layout_ = &Layouts::Off;
 
-    void apply_layout(const ModeLayout* layout);
-    void emit_changed();
-
-    // Helper: show/hide a widget
-    static void show_if(QWidget* w, bool show) { w->setVisible(show); }
+    void apply_layout();
+    void update_output_offset();
 };

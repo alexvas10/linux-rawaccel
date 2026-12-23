@@ -14,14 +14,11 @@
 
 namespace rawaccel_linux {
 
-IpcServer::IpcServer(SettingsWriteCallback on_write,
-                     std::function<LoadedSettings()> get_current,
-                     std::function<int()> get_device_count)
-    : on_write_(std::move(on_write))
-    , get_current_(std::move(get_current))
-    , get_device_count_(std::move(get_device_count))
+IpcServer::IpcServer(IpcHandlers handlers, std::string socket_path)
+    : handlers_(std::move(handlers))
+    , socket_path_(std::move(socket_path))
 {
-    unlink(rawaccel_ipc::SOCKET_PATH);
+    unlink(socket_path_.c_str());
 
     server_fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (server_fd_ < 0)
@@ -29,15 +26,15 @@ IpcServer::IpcServer(SettingsWriteCallback on_write,
 
     struct sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, rawaccel_ipc::SOCKET_PATH, sizeof(addr.sun_path) - 1);
+    strncpy(addr.sun_path, socket_path_.c_str(), sizeof(addr.sun_path) - 1);
 
     if (bind(server_fd_, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0)
         throw std::runtime_error("Cannot bind IPC socket");
 
     // Permissions: group 'input' can connect
-    chmod(rawaccel_ipc::SOCKET_PATH, 0660);
+    chmod(socket_path_.c_str(), 0660);
     struct group* grp = getgrnam("input");
-    if (grp) chown(rawaccel_ipc::SOCKET_PATH, 0, grp->gr_gid);
+    if (grp) chown(socket_path_.c_str(), 0, grp->gr_gid);
 
     if (listen(server_fd_, 16) < 0)
         throw std::runtime_error("Cannot listen on IPC socket");
@@ -56,21 +53,15 @@ IpcServer::~IpcServer() {
     for (int fd : subscriber_fds_) close(fd);
     subscriber_fds_.clear();
 
-    unlink(rawaccel_ipc::SOCKET_PATH);
+    unlink(socket_path_.c_str());
 }
 
-void IpcServer::broadcast_event(double x, double y, double time_ms) {
-    {
-        std::lock_guard lock(subscribers_mutex_);
-        if (subscriber_fds_.empty()) return;
-    }
+bool IpcServer::has_subscribers() const {
+    std::lock_guard lock(subscribers_mutex_);
+    return !subscriber_fds_.empty();
+}
 
-    nlohmann::json msg;
-    msg["type"] = "EVENT";
-    msg["x"]    = x;
-    msg["y"]    = y;
-    msg["time_ms"] = time_ms;
-
+void IpcServer::broadcast(const nlohmann::json& msg) {
     std::string body = msg.dump();
     uint32_t len = static_cast<uint32_t>(body.size());
     // Header and body go out in one send, so a full buffer drops the whole event
@@ -120,12 +111,12 @@ void IpcServer::handle_client(int fd) {
         std::string cmd = msg.value("cmd", "");
 
         if (cmd == "READ") {
-            auto settings = get_current_();
             nlohmann::json resp;
             resp["type"]     = "SETTINGS";
-            resp["settings"] = nlohmann::json::parse(settings_to_json(settings));
-            if (get_device_count_)
-                resp["active_devices"] = get_device_count_();
+            resp["settings"] = nlohmann::json::parse(settings_to_json(handlers_.active()));
+            resp["saved"]    = nlohmann::json::parse(settings_to_json(handlers_.saved()));
+            resp["devices"]  = handlers_.devices();
+            resp["active_devices"] = resp["devices"].size();
             rawaccel_ipc::ipc_send(fd, resp);
             close(fd);
 
@@ -133,7 +124,7 @@ void IpcServer::handle_client(int fd) {
             try {
                 auto j = msg["settings"].dump();
                 auto s = settings_from_json(j);
-                on_write_(s);
+                handlers_.write(s);
 
                 nlohmann::json resp;
                 resp["type"]     = "SETTINGS";
@@ -145,6 +136,11 @@ void IpcServer::handle_client(int fd) {
                 resp["message"] = e.what();
                 rawaccel_ipc::ipc_send(fd, resp);
             }
+            close(fd);
+
+        } else if (cmd == "RESET") {
+            handlers_.reset();
+            rawaccel_ipc::ipc_send(fd, {{"type", "OK"}});
             close(fd);
 
         } else if (cmd == "SUBSCRIBE") {

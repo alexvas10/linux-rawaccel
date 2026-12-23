@@ -29,6 +29,13 @@ InputParams make_input_params(const rawaccel::device_config& cfg);
 // "HID\VID_046D&PID_C08B&MI_00" (USB) or "..._VID&0002046D_PID&B013" (Bluetooth).
 std::optional<std::pair<unsigned, unsigned>> parse_vid_pid(const std::string& id);
 
+// The id a "devices" entry uses for this mouse, e.g. "HID\VID_046D&PID_C08B".
+std::string make_device_id(unsigned vendor, unsigned product);
+
+// Whether a "devices" entry applies to this mouse: by vendor/product id, or by exact name.
+bool entry_matches(const std::string& entry_id, const std::string& entry_name,
+                   const std::string& name, unsigned vendor, unsigned product);
+
 struct ResolvedDevice {
     const rawaccel::modifier_settings* modifier; // points into the LoadedSettings
     rawaccel::device_config config;

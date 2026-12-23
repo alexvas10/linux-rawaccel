@@ -1,203 +1,200 @@
 #include "Charts/ChartXY.hpp"
+
+#include <QGraphicsLayout>
 #include <QHBoxLayout>
 #include <algorithm>
 
-ChartXY::ChartXY(const QString& title, QWidget* parent) : QWidget(parent) {
+static constexpr double VERTICAL_MARGIN = 0.1;
+static constexpr double LOG_MIN = 0.1;
+
+static QFont small_font() {
+    QFont font;
+    font.setPointSize(8);
+    return font;
+}
+
+static void set_fonts(QAbstractAxis* axis) {
+    axis->setTitleFont(small_font());
+    axis->setLabelsFont(small_font());
+}
+
+template <typename Series>
+static Series* add_series(QChart* chart, const QString& name) {
+    auto* series = new Series;
+    series->setName(name);
+    chart->addSeries(series);
+    return series;
+}
+
+ChartXY::ChartXY(const QString& title, const QString& y_axis_title, const QString& series_name,
+                 bool fit_y, QWidget* parent)
+    : QWidget(parent), title_(title), fit_y_(fit_y)
+{
+    left_view_  = make_view(y_axis_title);
+    right_view_ = make_view(y_axis_title);
+    left_  = left_view_->chart();
+    right_ = right_view_->chart();
+
+    line_       = add_series<QLineSeries>(left_, series_name);
+    line_y_     = add_series<QLineSeries>(left_, "Y: " + series_name);
+    dot_        = add_series<QScatterSeries>(left_, "Last Mouse Move");
+    dot_y_      = add_series<QScatterSeries>(left_, "Y: Last Mouse Move");
+    right_line_ = add_series<QLineSeries>(right_, series_name);
+    right_dot_  = add_series<QScatterSeries>(right_, "Last Mouse Move");
+
+    for (QChart* chart : {left_, right_}) {
+        for (auto* series : chart->series()) series->attachAxis(chart->axes(Qt::Vertical).first());
+        set_x_axis(chart);
+    }
+
     auto* hl = new QHBoxLayout(this);
     hl->setContentsMargins(0, 0, 0, 0);
     hl->setSpacing(4);
+    hl->addWidget(left_view_, 1);
+    hl->addWidget(right_view_, 1);
 
-    chart_combined_ = make_chart(title);
-    chart_x_        = make_chart(title + " X");
-    chart_y_        = make_chart(title + " Y");
-
-    series_combined_       = new QLineSeries;
-    series_x_on_combined_  = new QLineSeries;
-    series_x_              = new QLineSeries;
-    series_y_              = new QLineSeries;
-    dot_combined_          = new QScatterSeries;
-    dot_x_                 = new QScatterSeries;
-
-    series_combined_->setName("Combined");
-    series_x_on_combined_->setName("X");
-    series_x_->setName("X");
-    series_y_->setName("Y");
-    dot_combined_->setName("Last");
-    dot_x_->setName("Last");
-
-    series_x_on_combined_->setColor(Qt::blue);
-    series_x_->setColor(Qt::blue);
-    series_y_->setColor(Qt::red);
-    dot_combined_->setMarkerSize(8);
-    dot_x_->setMarkerSize(8);
-    dot_combined_->setColor(Qt::darkGreen);
-    dot_x_->setColor(Qt::darkGreen);
-
-    QPen pen; pen.setWidth(2);
-    series_combined_->setPen(pen);
-    series_x_on_combined_->setPen(pen);
-    series_x_->setPen(pen);
-    series_y_->setPen(pen);
-
-    chart_combined_->addSeries(series_combined_);
-    chart_combined_->addSeries(series_x_on_combined_);
-    chart_combined_->addSeries(dot_combined_);
-    chart_x_->addSeries(series_x_);
-    chart_x_->addSeries(dot_x_);
-    chart_y_->addSeries(series_y_);
-
-    chart_combined_->createDefaultAxes();
-    chart_x_->createDefaultAxes();
-    chart_y_->createDefaultAxes();
-
-    view_combined_ = make_view(chart_combined_);
-    view_x_        = make_view(chart_x_);
-    view_y_        = make_view(chart_y_);
-
-    hl->addWidget(view_combined_);
-    hl->addWidget(view_x_);
-    hl->addWidget(view_y_);
-
-    setMode(true);
+    applyTheme(ColorScheme::light());
+    setMode(ChartMode::Combined);
 }
 
-QChart* ChartXY::make_chart(const QString& title) {
-    auto* c = new QChart;
-    c->setTitle(title);
-    c->legend()->setVisible(false);
-    c->setMargins(QMargins(4, 4, 4, 4));
-    return c;
+QChartView* ChartXY::make_view(const QString& y_axis_title) {
+    auto* chart = new QChart;
+    // Three rows have to fit in one window, so space is tight
+    chart->setMargins(QMargins(2, 2, 2, 2));
+    chart->layout()->setContentsMargins(0, 0, 0, 0);
+    QFont title_font = chart->titleFont();
+    title_font.setBold(true);
+    title_font.setItalic(true);
+    chart->setTitleFont(title_font);
+    chart->legend()->setAlignment(Qt::AlignTop);
+    chart->legend()->setContentsMargins(0, 0, 0, 0);
+    chart->legend()->setFont(small_font());
+
+    auto* y_axis = new QValueAxis;
+    y_axis->setTitleText(y_axis_title);
+    y_axis->setLabelFormat("%.2f");
+    set_fonts(y_axis);
+    chart->addAxis(y_axis, Qt::AlignLeft);
+
+    auto* view = new QChartView(chart, this);
+    view->setRenderHint(QPainter::Antialiasing);
+    view->setRubberBand(QChartView::RectangleRubberBand);
+    view->setMinimumHeight(200);
+    return view;
 }
 
-QChartView* ChartXY::make_view(QChart* chart) {
-    auto* v = new QChartView(chart);
-    v->setRenderHint(QPainter::Antialiasing);
-    v->setRubberBand(QChartView::RectangleRubberBand);
-    v->setMinimumHeight(200);
-    return v;
+void ChartXY::setMode(ChartMode mode) {
+    mode_ = mode;
+    const bool two = mode == ChartMode::XYTwoGraph;
+    right_view_->setVisible(two);
+    left_->setTitle(two ? title_ + " : X" : title_);
+    right_->setTitle(title_ + " : Y");
+
+    const bool one_graph = mode == ChartMode::XYOneGraph;
+    line_y_->setVisible(one_graph);
+    dot_y_->setVisible(one_graph);
+    clearDots();
 }
 
-void ChartXY::setMode(bool combined) {
-    is_combined_ = combined;
-    view_combined_->setVisible(combined);
-    view_x_->setVisible(!combined);
-    view_y_->setVisible(!combined);
+void ChartXY::setData(const QList<QPointF>& first, const QList<QPointF>& second) {
+    line_->replace(first);
+    line_y_->replace(mode_ == ChartMode::XYOneGraph ? second : QList<QPointF>{});
+    right_line_->replace(mode_ == ChartMode::XYTwoGraph ? second : QList<QPointF>{});
+    fit_axes(left_, {line_, line_y_});
+    fit_axes(right_, {right_line_});
 }
 
-void ChartXY::setCombinedData(const QList<QPointF>& pts) {
-    series_combined_->replace(pts);
-    update_axes(chart_combined_, pts);
+void ChartXY::setDots(const QPointF& first, const QPointF& second) {
+    dot_->replace(QList<QPointF>{first});
+    if (mode_ != ChartMode::Combined) secondDot()->replace(QList<QPointF>{second});
 }
 
-void ChartXY::setXData(const QList<QPointF>& pts) {
-    series_x_on_combined_->replace(pts);
-    series_x_->replace(pts);
-    update_axes(chart_x_, pts);
+void ChartXY::clearDots() {
+    for (auto* dot : {dot_, dot_y_, right_dot_}) dot->clear();
 }
 
-void ChartXY::setYData(const QList<QPointF>& pts) {
-    series_y_->replace(pts);
-    update_axes(chart_y_, pts);
-}
+void ChartXY::applyTheme(const ColorScheme& scheme) {
+    const QColor& fg = scheme.chart_foreground;
+    QColor grid = fg;
+    grid.setAlpha(60);
 
-void ChartXY::setDot(const QPointF& pt) {
-    dot_combined_->clear();
-    dot_x_->clear();
-    dot_combined_->append(pt);
-    dot_x_->append(pt);
-}
-
-void ChartXY::clearDot() {
-    dot_combined_->clear();
-    dot_x_->clear();
-}
-
-void ChartXY::applyTheme(bool dark) {
-    // setTheme() overwrites series colors, pens and legend state — reapply
-    // the customizations from the constructor afterwards.
-    const QColor x_col   = dark ? QColor(0x55, 0x99, 0xff) : QColor(Qt::blue);
-    const QColor y_col   = dark ? QColor(0xff, 0x55, 0x55) : QColor(Qt::red);
-    const QColor dot_col = dark ? QColor(0x55, 0xdd, 0x55) : QColor(Qt::darkGreen);
-
-    for (QChart* c : {chart_combined_, chart_x_, chart_y_}) {
-        c->setTheme(dark ? QChart::ChartThemeDark : QChart::ChartThemeLight);
-        c->legend()->setVisible(false);
-        c->setMargins(QMargins(4, 4, 4, 4));
+    for (QChart* chart : {left_, right_}) {
+        chart->setBackgroundBrush(scheme.chart_background);
+        chart->setTitleBrush(fg);
+        chart->legend()->setLabelColor(fg);
+        for (auto* axis : chart->axes()) {
+            axis->setLabelsColor(fg);
+            axis->setTitleBrush(fg);
+            axis->setLinePenColor(fg);
+            axis->setGridLineColor(grid);
+        }
     }
 
-    QPen combined_pen = series_combined_->pen();
-    combined_pen.setWidth(2);
-    series_combined_->setPen(combined_pen);
-
-    QPen pen; pen.setWidth(2);
-    pen.setColor(x_col);
-    series_x_on_combined_->setPen(pen);
-    series_x_->setPen(pen);
-    pen.setColor(y_col);
-    series_y_->setPen(pen);
-
-    dot_combined_->setMarkerSize(8);
-    dot_x_->setMarkerSize(8);
-    dot_combined_->setColor(dot_col);
-    dot_x_->setColor(dot_col);
+    for (auto* line : {line_, right_line_}) line->setPen(QPen(scheme.primary, 3));
+    line_y_->setPen(QPen(scheme.secondary, 3));
+    for (auto* dot : {dot_, dot_y_, right_dot_}) {
+        dot->setMarkerSize(9);
+        dot->setColor(scheme.mouse_movement);
+        dot->setBorderColor(scheme.mouse_movement);
+    }
 }
 
 void ChartXY::setLogScaleX(bool log_x) {
     if (log_x == log_x_) return;
     log_x_ = log_x;
-    for (QChart* c : {chart_combined_, chart_x_, chart_y_})
-        swap_x_axis(c, log_x);
+    set_x_axis(left_);
+    set_x_axis(right_);
+    fit_axes(left_, {line_, line_y_});
+    fit_axes(right_, {right_line_});
 }
 
-void ChartXY::swap_x_axis(QChart* chart, bool log_x) {
-    auto x_axes = chart->axes(Qt::Horizontal);
-    double min_x = 0.1, max_x = 100.0;
-    if (!x_axes.isEmpty()) {
-        if (auto* v = qobject_cast<QValueAxis*>(x_axes.first())) {
-            min_x = v->min(); max_x = v->max();
-        } else if (auto* l = qobject_cast<QLogValueAxis*>(x_axes.first())) {
-            min_x = l->min(); max_x = l->max();
-        }
-        chart->removeAxis(x_axes.first());
-        x_axes.first()->deleteLater();
-    }
-
-    QAbstractAxis* nx;
-    if (log_x) {
-        auto* l = new QLogValueAxis(chart);
-        l->setBase(10.0);
-        l->setRange(std::max(min_x, 0.1), std::max(max_x, 1.0));
-        nx = l;
+void ChartXY::set_x_axis(QChart* chart) {
+    QAbstractAxis* axis;
+    if (log_x_) {
+        auto* log_axis = new QLogValueAxis;
+        log_axis->setBase(10);
+        axis = log_axis;
     } else {
-        auto* v = new QValueAxis(chart);
-        v->setRange(min_x, max_x);
-        nx = v;
+        auto* value_axis = new QValueAxis;
+        value_axis->setTickCount(7);
+        axis = value_axis;
     }
-    chart->addAxis(nx, Qt::AlignBottom);
-    for (auto* s : chart->series())
-        s->attachAxis(nx);
+    set_fonts(axis);
+    axis->setTitleText("Input Speed (counts/ms)");
+
+    const auto old_axes = chart->axes(Qt::Horizontal);
+    if (!old_axes.isEmpty()) {
+        auto* old = old_axes.first();
+        axis->setLabelsColor(old->labelsColor());
+        axis->setTitleBrush(old->titleBrush());
+        axis->setLinePenColor(old->linePenColor());
+        axis->setGridLineColor(old->gridLineColor());
+        chart->removeAxis(old);
+        delete old;
+    }
+    chart->addAxis(axis, Qt::AlignBottom);
+    for (auto* series : chart->series()) series->attachAxis(axis);
 }
 
-void ChartXY::update_axes(QChart* chart, const QList<QPointF>& pts) {
-    if (pts.isEmpty()) return;
-    double min_x = pts.first().x(), max_x = pts.last().x();
-    double min_y = 1e9, max_y = -1e9;
-    for (const auto& p : pts) {
-        min_y = std::min(min_y, p.y());
-        max_y = std::max(max_y, p.y());
+void ChartXY::fit_axes(QChart* chart, const QList<const QLineSeries*>& lines) {
+    double max_x = 0, min_y = 0, max_y = 0;
+    bool any = false;
+    for (const auto* line : lines) {
+        for (const auto& p : line->points()) {
+            max_x = std::max(max_x, p.x());
+            min_y = any ? std::min(min_y, p.y()) : p.y();
+            max_y = any ? std::max(max_y, p.y()) : p.y();
+            any = true;
+        }
     }
-    double pad_y = (max_y - min_y) * 0.05;
-    if (pad_y == 0) pad_y = 0.1;
+    if (!any) return;
 
-    auto x_axes = chart->axes(Qt::Horizontal);
-    auto y_axes = chart->axes(Qt::Vertical);
-    if (!x_axes.isEmpty()) {
-        if (auto* ax = qobject_cast<QValueAxis*>(x_axes.first()))
-            ax->setRange(min_x, max_x);
-        else if (auto* lx = qobject_cast<QLogValueAxis*>(x_axes.first()))
-            lx->setRange(std::max(min_x, 0.1), std::max(max_x, 1.0));
-    }
-    if (!y_axes.isEmpty())
-        if (auto* ay = qobject_cast<QValueAxis*>(y_axes.first()))
-            ay->setRange(min_y - pad_y, max_y + pad_y);
+    chart->zoomReset();
+    chart->axes(Qt::Horizontal).first()->setRange(log_x_ ? LOG_MIN : 0, max_x);
+
+    // The margin has to widen the range even if the values are negative
+    double low  = fit_y_ ? min_y - std::abs(min_y) * VERTICAL_MARGIN : std::min(0.0, min_y);
+    double high = max_y + std::abs(max_y) * VERTICAL_MARGIN;
+    if (high <= low) high = low + 1;
+    chart->axes(Qt::Vertical).first()->setRange(low, high);
 }

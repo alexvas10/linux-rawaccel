@@ -23,15 +23,15 @@ pkg_check_modules(LIBEVDEV REQUIRED libevdev)
 
 add_subdirectory(daemon)
 
-include(CTest)
-if(BUILD_TESTING)
-    add_subdirectory(tests)
-endif()
-
 find_package(Qt6 QUIET COMPONENTS Widgets Charts Network)
 if(Qt6_FOUND AND Qt6Widgets_FOUND AND Qt6Charts_FOUND AND Qt6Network_FOUND)
     message(STATUS "Qt6 with Charts found — building GUI")
     add_subdirectory(gui)
 else()
     message(WARNING "Qt6 or Qt6Charts not found — skipping GUI. Install with: sudo pacman -S qt6-charts")
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
 endif()

@@ -105,9 +105,6 @@ ChartData Calculator::compute(rawaccel::modifier_settings settings,
         data.velocity.append({inp.velocity, out_vel});
         data.gain.append({inp.velocity, gain_val});
 
-        if (ratio > data.max_accel) data.max_accel = ratio;
-        if (ratio < data.min_accel) data.min_accel = ratio;
-
         last_in  = inp.velocity;
         last_out = out_vel;
         first    = false;
@@ -129,29 +126,14 @@ AllChartData Calculator::calculate(const rawaccel::modifier_settings& settings, 
     return all;
 }
 
-QPointF Calculator::calculate_dot(const rawaccel::modifier_settings& settings,
-                                   int raw_x, int raw_y, double time_ms)
-{
-    if (time_ms <= 0) return {};
-    rawaccel::modifier_settings s = settings;
-    rawaccel::init_data(s);
-    rawaccel::modifier mod(s);
+QPointF Calculator::pointAt(const QList<QPointF>& line, double in_velocity) {
+    if (line.isEmpty()) return {};
+    auto next = std::lower_bound(line.begin(), line.end(), in_velocity,
+                                 [](const QPointF& p, double v) { return p.x() < v; });
+    if (next == line.begin()) return line.first();
+    if (next == line.end())   return line.last();
 
-    rawaccel::speed_args sa = s.prof.speed_processor_args;
-    sa.input_speed_smooth_halflife  = 0;
-    sa.scale_smooth_halflife        = 0;
-    sa.output_speed_smooth_halflife = 0;
-
-    rawaccel::speed_processor sp;
-    sp.init(sa);
-
-    vec2d v{static_cast<double>(raw_x), static_cast<double>(raw_y)};
-    double in_vel = magnitude(v.x, v.y) / time_ms;
-
-    mod.modify(v, sp, s, 1.0, time_ms);
-
-    double out_vel = magnitude(v.x, v.y) / time_ms;
-    double ratio   = in_vel > 0 ? out_vel / in_vel : 1.0;
-
-    return {in_vel, ratio};
+    const QPointF prev = *(next - 1);
+    const double t = (in_velocity - prev.x()) / (next->x() - prev.x());
+    return {in_velocity, prev.y() + t * (next->y() - prev.y())};
 }

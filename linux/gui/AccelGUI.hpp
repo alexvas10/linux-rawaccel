@@ -2,100 +2,99 @@
 
 #include "shared/compat.hpp"
 #include "rawaccel.hpp"
-#include "IpcClient.hpp"
-#include "SettingsManager.hpp"
-#include "Calculator.hpp"
-#include "Charts/AccelCharts.hpp"
 #include "AccelTypePanel.hpp"
+#include "Charts/AccelCharts.hpp"
+#include "DeviceEntries.hpp"
+#include "IpcClient.hpp"
 #include "Options/OptionWidget.hpp"
-#include "Options/LockableOption.hpp"
+#include "SettingsManager.hpp"
 
-#include <QObject>
-#include <QSpinBox>
 #include <QCheckBox>
-#include <QDoubleSpinBox>
-#include <QTimer>
-#include <QLabel>
+#include <QObject>
 
-// Central coordinator: reads GUI widgets → calls Calculator → updates charts.
-// Equivalent to C# AccelGUI.cs.
+// The widgets that make up the settings form.
+struct SettingsForm {
+    OptionWidget*   sensitivity;
+    LockableOption* yx_ratio;
+    OptionWidget*   rotation;
+
+    QCheckBox*      whole;
+    QCheckBox*      by_component;
+    OptionWidget*   lp_norm;
+    OptionXYWidget* domain;
+    OptionXYWidget* range;
+
+    AccelTypePanel* panel_x;
+    AccelTypePanel* panel_y;
+    QCheckBox*      xy_lock;
+
+    OptionWidget*   snap;
+    OptionWidget*   speed_cap;
+
+    NumberField*    chart_dpi;
+    NumberField*    chart_poll_rate;
+};
+
+// Central coordinator between the form, the charts and the daemon.
+// Equivalent to C# AccelGUI + SettingsManager + ApplyOptions.
+//
+// The charts and the "Current" column show the settings in effect. Edits only
+// show up there once they are applied.
 class AccelGUI : public QObject {
     Q_OBJECT
 public:
-    explicit AccelGUI(QObject* parent = nullptr);
+    AccelGUI(const SettingsForm& form, AccelCharts* charts, QObject* parent = nullptr,
+             const QString& socket_path = rawaccel_ipc::SOCKET_PATH);
 
-    // Wire up to the widgets created in MainWindow
-    void setCharts(AccelCharts* charts)           { charts_ = charts; }
-    void setDpiSpin(QSpinBox* s)                  { dpi_spin_ = s; }
-    void setPollRateSpin(QSpinBox* s)              { poll_spin_ = s; }
-    void setOutputDpiOpt(OptionWidget* o)          { output_dpi_opt_ = o; }
-    void setYxRatioOpt(LockableOption* o)          { yx_ratio_opt_ = o; }
-    void setRotationOpt(OptionWidget* o)           { rotation_opt_ = o; }
-    void setSnapOpt(OptionWidget* o)               { snap_opt_ = o; }
-    void setSpeedCapOpt(OptionWidget* o)           { speed_cap_opt_ = o; }
-    void setLpNormOpt(OptionWidget* o)             { lp_norm_opt_ = o; }
-    void setDomainXOpt(OptionWidget* o)            { domain_x_opt_ = o; }
-    void setDomainYOpt(OptionWidget* o)            { domain_y_opt_ = o; }
-    void setRangeXOpt(OptionWidget* o)             { range_x_opt_ = o; }
-    void setRangeYOpt(OptionWidget* o)             { range_y_opt_ = o; }
-    void setWholeCheck(QCheckBox* c)               { whole_check_ = c; }
-    void setAccelPanelX(AccelTypePanel* p)         { panel_x_ = p; }
-    void setAccelPanelY(AccelTypePanel* p)         { panel_y_ = p; }
-    void setXYLockCheck(QCheckBox* c)              { xy_lock_check_ = c; }
-    void setStatusLabel(QLabel* l)                 { status_label_ = l; }
+    // Loads the settings from the daemon, or from the saved file if it isn't running.
+    // With `apply_saved`, the saved settings are applied as well.
+    void initialize(bool apply_saved);
 
-    // Call after all widgets are wired.
-    void initialize();
+    // Settings document as edited in the Device Menu; becomes current if applied.
+    const nlohmann::json& userSettings() const { return user_json_; }
+    const std::vector<DeviceEntries::Device>& devices() const { return devices_; }
 
-    // View → Show Last Mouse Move: when off, live dots are dropped.
-    void setShowLastMouseMove(bool show);
-
-    // Advanced → Apply Settings On GUI Startup: write settings to the
-    // daemon at the end of initialize(). Must be set before initialize().
-    void setApplyOnStartup(bool apply) { apply_on_startup_ = apply; }
-
-    // Current modifier settings (used for chart calculation)
-    rawaccel::modifier_settings currentSettings() const;
+    // The profile described by the form.
+    // Throws std::runtime_error if the look up table text is invalid.
+    rawaccel::modifier_settings settingsFromForm() const;
 
 public slots:
-    void onApply();
-    void onReset();
-    void onParamChanged();
-    void onMouseEvent(double x, double y, double time_ms);
-    void onConnectionChanged(bool connected);
+    // Activates and saves the form. On failure nothing changes.
+    void apply();
+    void applyWithDevices(const nlohmann::json& user_settings);
+
+    // Turns acceleration off. The saved settings are kept.
+    void reset();
+
+    void rescaleCharts();
+
+signals:
+    // Invalid settings were entered.
+    void badInput(const QString& message);
+    // The daemon couldn't be reached.
+    void daemonError(const QString& message);
+    void statusChanged(const QString& message, bool error);
+    void lastMoveChanged(const QString& text);
+    void devicesChanged();
 
 private:
-    AccelCharts*    charts_        = nullptr;
-    QSpinBox*       dpi_spin_      = nullptr;
-    QSpinBox*       poll_spin_     = nullptr;
-    OptionWidget*   output_dpi_opt_= nullptr;
-    LockableOption* yx_ratio_opt_  = nullptr;
-    OptionWidget*   rotation_opt_  = nullptr;
-    OptionWidget*   snap_opt_      = nullptr;
-    OptionWidget*   speed_cap_opt_ = nullptr;
-    OptionWidget*   lp_norm_opt_   = nullptr;
-    OptionWidget*   domain_x_opt_  = nullptr;
-    OptionWidget*   domain_y_opt_  = nullptr;
-    OptionWidget*   range_x_opt_   = nullptr;
-    OptionWidget*   range_y_opt_   = nullptr;
-    QCheckBox*      whole_check_   = nullptr;
-    AccelTypePanel* panel_x_       = nullptr;
-    AccelTypePanel* panel_y_       = nullptr;
-    QCheckBox*      xy_lock_check_ = nullptr;
-    QLabel*         status_label_  = nullptr;
+    SettingsForm form_;
+    AccelCharts* charts_;
+    IpcClient*   ipc_client_;
 
-    IpcClient*      ipc_client_    = nullptr;
-    Calculator      calc_;
-    QTimer*         chart_refresh_ = nullptr;
-    bool            show_last_move_   = true;
-    bool            apply_on_startup_ = false;
+    // Equivalent to UserConfig and ActiveConfig in C# SettingsManager
+    nlohmann::json user_json_;
+    nlohmann::json active_json_;
+    rawaccel::modifier_settings active_;
+    std::vector<DeviceEntries::Device> devices_;
 
-    // Last loaded settings document; Apply merges widget values into this so
-    // fields without GUI controls (halflives, device configs, ...) survive.
-    nlohmann::json  base_json_;
+    void setActive(const nlohmann::json& settings);
+    void showActiveValues();
+    void refreshDevices(const nlohmann::json& list);
+    void showConnectedStatus();
+    // Returns whether the settings were accepted.
+    bool activate(const nlohmann::json& settings);
 
-    void loadSettingsIntoWidgets(const rawaccel::modifier_settings& settings);
-    void recalculateCharts();
-    void setStatus(const QString& msg, bool error = false);
-    QString connectedStatus() const;
+    void onConnectionChanged(bool connected);
+    void onMouseEvent(const MouseEvent& event);
 };

@@ -18,8 +18,16 @@ struct libevdev;
 
 namespace rawaccel_linux {
 
-// Called for each pre-acceleration event packet (for chart overlay).
-using EventCallback = std::function<void(double x, double y, double time_ms)>;
+struct MotionEvent {
+    int in_x, in_y;    // counts reported by the mouse
+    int out_x, out_y;  // counts sent on after acceleration
+    double time_ms;
+    double dpi_factor; // scales input counts to the normalized DPI
+    bool normalized;   // whether a DPI is set for the mouse
+};
+
+// Called for each motion report from a mouse that uses the first profile (for the charts).
+using EventCallback = std::function<void(const MotionEvent&)>;
 
 class MouseDevice {
 public:
@@ -37,8 +45,10 @@ public:
     unsigned vendor_id() const;
     unsigned product_id() const;
 
+    // `report_motion` controls whether movement is passed to the event callback.
     void update_settings(const rawaccel::modifier_settings& settings,
-                         const rawaccel::device_config& config);
+                         const rawaccel::device_config& config,
+                         bool report_motion);
 
     void stop();
 
@@ -54,6 +64,8 @@ private:
     mutable std::shared_mutex settings_mutex_;
     rawaccel::modifier_settings settings_;
     InputParams input_;
+    bool normalized_ = false;
+    bool report_motion_ = false;
     rawaccel::modifier modifier_;
     rawaccel::speed_processor speed_proc_;
 

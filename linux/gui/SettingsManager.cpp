@@ -1,5 +1,6 @@
 #include "SettingsManager.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -16,10 +17,50 @@ std::string userCachePath() {
     return std::string(home) + "/.config/rawaccel/settings.json";
 }
 
-std::string guiPrefsPath() {
-    const char* home = std::getenv("HOME");
-    if (!home) home = "/tmp";
-    return std::string(home) + "/.config/rawaccel/gui.json";
+nlohmann::json& configNode(nlohmann::json& root) {
+    return root.contains("Driver settings") ? root["Driver settings"] : root;
+}
+
+const nlohmann::json& configNode(const nlohmann::json& root) {
+    return root.contains("Driver settings") ? root["Driver settings"] : root;
+}
+
+bool equivalent(const rawaccel::accel_args& a, const rawaccel::accel_args& b) {
+    using rawaccel::accel_mode;
+    if (a.mode != b.mode) return false;
+    if (a.mode == accel_mode::noaccel) return true;
+    if (a.gain != b.gain) return false;
+
+    // Which of the slope and the caps matter depends on the cap type
+    auto same_cap = [&](double slope_a, double slope_b) {
+        if (a.cap_mode != b.cap_mode) return false;
+        const bool in = a.cap.x == b.cap.x, out = a.cap.y == b.cap.y, slope = slope_a == slope_b;
+        switch (a.cap_mode) {
+            case rawaccel::cap_mode::io: return in && out;
+            case rawaccel::cap_mode::in: return slope && in;
+            default:                     return slope && out;
+        }
+    };
+    switch (a.mode) {
+        case accel_mode::classic:
+            return a.exponent_classic == b.exponent_classic && a.input_offset == b.input_offset
+                && same_cap(a.acceleration, b.acceleration);
+        case accel_mode::power:
+            return a.exponent_power == b.exponent_power && a.output_offset == b.output_offset
+                && same_cap(a.scale, b.scale);
+        case accel_mode::jump:
+            return a.smooth == b.smooth && a.cap.x == b.cap.x && a.cap.y == b.cap.y;
+        case accel_mode::natural:
+            return a.decay_rate == b.decay_rate && a.input_offset == b.input_offset
+                && a.limit == b.limit;
+        case accel_mode::synchronous:
+            return a.sync_speed == b.sync_speed && a.motivity == b.motivity
+                && a.gamma == b.gamma && a.smooth == b.smooth;
+        case accel_mode::lookup:
+            return a.length == b.length && std::equal(a.data, a.data + a.length, b.data);
+        default:
+            return true;
+    }
 }
 
 static void utf8_to_wchar(wchar_t* dst, size_t n, const std::string& src) {
@@ -131,8 +172,7 @@ nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
     // control survives an Apply. Widget-backed keys are overwritten below;
     // hidden keys are only filled in when absent.
     nlohmann::json root = base.is_object() ? base : nlohmann::json::object();
-    nlohmann::json* cfg = &root;
-    if (root.contains("Driver settings")) cfg = &root["Driver settings"];
+    nlohmann::json* cfg = &configNode(root);
 
     if (!cfg->contains("### Accel modes ###"))
         (*cfg)["### Accel modes ###"] = "classic | jump | natural | synchronous | power | lut | noaccel";
@@ -141,7 +181,11 @@ nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
     if (!cfg->contains("version"))
         (*cfg)["version"] = "1.7.1";
     if (!cfg->contains("defaultDeviceConfig"))
-        (*cfg)["defaultDeviceConfig"] = {{"disable",false},{"setExtraInfo",false},{"dpi",0},{"pollingRate",0}};
+        (*cfg)["defaultDeviceConfig"] = {
+            {"disable", false}, {"setExtraInfo", false},
+            {"Use constant time interval based on polling rate", false},
+            {"DPI (normalizes input speed unit: counts/ms -> in/s)", 0},
+            {"Polling rate Hz (keep at 0 for automatic adjustment)", 0}};
     if (!cfg->contains("devices") || !(*cfg)["devices"].is_array())
         (*cfg)["devices"] = nlohmann::json::array();
     if (!cfg->contains("profiles") || !(*cfg)["profiles"].is_array() || (*cfg)["profiles"].empty())
@@ -186,12 +230,7 @@ nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
 rawaccel::modifier_settings profileFromJson(const nlohmann::json& j) {
     rawaccel::modifier_settings ms{};
 
-    const nlohmann::json* cfg = &j;
-    nlohmann::json driver_settings;
-    if (j.contains("Driver settings")) {
-        driver_settings = j["Driver settings"];
-        cfg = &driver_settings;
-    }
+    const nlohmann::json* cfg = &configNode(j);
 
     if (!cfg->contains("profiles") || !(*cfg)["profiles"].is_array() || (*cfg)["profiles"].empty())
         return ms;

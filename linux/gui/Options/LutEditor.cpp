@@ -1,69 +1,93 @@
 #include "Options/LutEditor.hpp"
-#include <QVBoxLayout>
+
+#include "shared/compat.hpp"
+#include "rawaccel-base.hpp"
+
 #include <QHBoxLayout>
+#include <charconv>
+#include <cmath>
+#include <stdexcept>
 
 LutEditor::LutEditor(QWidget* parent) : QWidget(parent) {
-    auto* vl = new QVBoxLayout(this);
-    vl->setContentsMargins(0, 0, 0, 0);
+    auto* layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(5);
 
-    auto* hint = new QLabel("Format: x1,y1;x2,y2;... (min 2 pts, x must increase)", this);
-    hint->setStyleSheet("font-size: 10px; color: gray;");
-    vl->addWidget(hint);
-
-    text_edit_ = new QPlainTextEdit(this);
-    text_edit_->setPlaceholderText("0.5,1.0;5.0,1.5;20.0,2.0");
-    text_edit_->setFixedHeight(70);
-    vl->addWidget(text_edit_);
-
-    auto* hl = new QHBoxLayout;
-    apply_btn_ = new QPushButton("Apply LUT", this);
-    status_label_ = new QLabel(this);
-    hl->addWidget(apply_btn_);
-    hl->addWidget(status_label_);
-    hl->addStretch();
-    vl->addLayout(hl);
-
-    connect(apply_btn_, &QPushButton::clicked, this, &LutEditor::onApply);
-}
-
-void LutEditor::onApply() {
-    auto pts = points();
-    if (pts.empty()) {
-        status_label_->setText("Invalid");
-        status_label_->setStyleSheet("color:red;");
-        return;
+    entry_  = new QPlainTextEdit(this);
+    active_ = new QPlainTextEdit(this);
+    active_->setReadOnly(true);
+    active_->setToolTip("Current points");
+    for (auto* box : {entry_, active_}) {
+        box->setFixedHeight(100);
+        layout->addWidget(box);
     }
-    status_label_->setText(QString("%1 pts").arg(pts.size()));
-    status_label_->setStyleSheet("color:green;");
-    emit pointsChanged();
 }
 
-std::vector<std::pair<float,float>> LutEditor::points() const {
-    std::vector<std::pair<float,float>> result;
-    QString text = text_edit_->toPlainText().trimmed();
-    if (text.isEmpty()) return result;
+[[noreturn]] static void fail(const QString& message) {
+    throw std::runtime_error(message.toStdString());
+}
 
-    for (const QString& seg : text.split(';', Qt::SkipEmptyParts)) {
-        QStringList parts = seg.split(',');
-        if (parts.size() != 2) return {};
-        bool ok1, ok2;
-        float x = parts[0].trimmed().toFloat(&ok1);
-        float y = parts[1].trimmed().toFloat(&ok2);
-        if (!ok1 || !ok2) return {};
-        if (!result.empty() && x <= result.back().first) return {};
-        result.push_back({x, y});
+LutEditor::Points LutEditor::parse(const QString& user_text) {
+    QString text = user_text.trimmed();
+    if (text.isEmpty()) fail("Text must be entered in text box to fill Look Up Table.");
+
+    while (text.startsWith(';')) text.remove(0, 1);
+    while (text.endsWith(';')) text.chop(1);
+
+    const QStringList entries = text.split(';');
+    if (entries.size() < 2) fail("At least 2 points required");
+    if (entries.size() > static_cast<int>(rawaccel::LUT_POINTS_CAPACITY))
+        fail(QString("Number of points exceeds max (%1)").arg(rawaccel::LUT_POINTS_CAPACITY));
+
+    Points points;
+    float last_x = 0;
+    for (int i = 0; i < entries.size(); ++i) {
+        const QStringList parts = entries[i].trimmed().split(',');
+        if (parts.size() != 2)
+            fail(QString("Point at index %1 is malformed. Expected format: x,y; Given: %2")
+                     .arg(i).arg(entries[i].trimmed()));
+
+        auto number = [&](int part, const char* axis) {
+            bool ok = false;
+            const float v = parts[part].trimmed().toFloat(&ok);
+            if (!ok || !std::isfinite(v))
+                fail(QString("%1-value for point at index %2 is malformed. Expected: float. Given: %3")
+                         .arg(axis).arg(i).arg(parts[part]));
+            return v;
+        };
+
+        const float x = number(0, "X");
+        if (x <= 0)
+            fail(QString("X-value for point at index %1 is less than or equal to 0. "
+                         "Point (0,0) is implied and should not be specified in points text.").arg(i));
+        if (x <= last_x)
+            fail(QString("X-value for point at index %1 is less than or equal to previous x-value. "
+                         "Value: %2 Previous: %3").arg(i).arg(x).arg(last_x));
+        last_x = x;
+
+        const float y = number(1, "Y");
+        if (y <= 0)
+            fail(QString("Y-value for point at index %1 is less than or equal to 0. Value: %2")
+                     .arg(i).arg(y));
+        points.push_back({x, y});
     }
-
-    if (result.size() < 2) return {};
-    return result;
+    return points;
 }
 
-void LutEditor::setPoints(const float* data, int length) {
-    if (!data || length < 2) return;
-    QString text;
-    for (int i = 0; i + 1 < length; i += 2) {
-        if (!text.isEmpty()) text += ';';
-        text += QString::number(data[i]) + ',' + QString::number(data[i+1]);
-    }
-    text_edit_->setPlainText(text);
+// The shortest text that reads back as exactly the same number
+static QString exact(float v) {
+    char buf[64];
+    auto end = std::to_chars(buf, buf + sizeof(buf), v).ptr;
+    return QString::fromLatin1(buf, end - buf);
 }
+
+void LutEditor::setActivePoints(const float* data, int length) {
+    QStringList points;
+    for (int i = 0; i + 1 < length; i += 2)
+        points << exact(data[i]) + ',' + exact(data[i + 1]) + ';';
+
+    active_->setPlainText(points.join('\n'));
+    if (entry_->toPlainText().trimmed().isEmpty()) entry_->setPlainText(points.join(""));
+}
+
+void LutEditor::clearActivePoints() { active_->clear(); }

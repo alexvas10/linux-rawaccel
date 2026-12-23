@@ -1,4 +1,5 @@
 #include "DeviceManager.hpp"
+#include "DeviceResolver.hpp"
 #include "IpcServer.hpp"
 #include "SettingsLoader.hpp"
 #include "ipc_protocol.hpp"
@@ -83,50 +84,73 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Current settings (shared state, protected by mutex)
+    // What is in effect and what is saved differ after a reset from the GUI,
+    // which turns acceleration off until the next apply or restart
     std::mutex settings_mutex;
-    rawaccel_linux::LoadedSettings current_settings = settings;
+    rawaccel_linux::LoadedSettings active_settings = settings;
+    rawaccel_linux::LoadedSettings saved_settings  = settings;
 
-    // Device manager with pre-accel event forwarding placeholder
-    // (IpcServer is not created yet — we wire the callback after)
+    // The IPC server is created after the devices it reports on, so events go through this
     std::atomic<rawaccel_linux::IpcServer*> ipc_ptr{nullptr};
 
-    rawaccel_linux::EventCallback event_cb = [&ipc_ptr](double x, double y, double t) {
-        auto* s = ipc_ptr.load(std::memory_order_acquire);
-        if (s) s->broadcast_event(x, y, t);
-    };
-
-    rawaccel_linux::DeviceManager device_manager(event_cb);
+    rawaccel_linux::DeviceManager device_manager(
+        [&ipc_ptr](const rawaccel_linux::MotionEvent& ev) {
+            auto* ipc = ipc_ptr.load(std::memory_order_acquire);
+            if (!ipc || !ipc->has_subscribers()) return;
+            ipc->broadcast({{"type", "EVENT"},
+                            {"x", ev.in_x}, {"y", ev.in_y},
+                            {"out_x", ev.out_x}, {"out_y", ev.out_y},
+                            {"time_ms", ev.time_ms},
+                            {"dpi_factor", ev.dpi_factor},
+                            {"normalized", ev.normalized}});
+        },
+        [&ipc_ptr] {
+            if (auto* ipc = ipc_ptr.load(std::memory_order_acquire))
+                ipc->broadcast({{"type", "DEVICES"}});
+        });
     device_manager.apply_settings(settings);
 
     printf("rawacceld: managing %d mouse device(s)\n", device_manager.mouse_count());
 
-    // IPC server
-    rawaccel_linux::IpcServer ipc_server(
-        // on_write
-        [&](const rawaccel_linux::LoadedSettings& s) {
-            {
-                std::lock_guard lock(settings_mutex);
-                current_settings = s;
-            }
-            device_manager.apply_settings(s);
-            try {
-                rawaccel_linux::save_settings_file(SETTINGS_PATH, s);
-            } catch (const std::exception& e) {
-                fprintf(stderr, "rawacceld: cannot save settings: %s\n", e.what());
-            }
-            printf("rawacceld: settings updated via IPC\n");
-        },
-        // get_current
-        [&]() -> rawaccel_linux::LoadedSettings {
+    rawaccel_linux::IpcHandlers handlers;
+    handlers.write = [&](const rawaccel_linux::LoadedSettings& s) {
+        {
             std::lock_guard lock(settings_mutex);
-            return current_settings;
-        },
-        // get_device_count
-        [&]() -> int {
-            return device_manager.mouse_count();
+            active_settings = saved_settings = s;
         }
-    );
+        device_manager.apply_settings(s);
+        try {
+            rawaccel_linux::save_settings_file(SETTINGS_PATH, s);
+        } catch (const std::exception& e) {
+            fprintf(stderr, "rawacceld: cannot save settings: %s\n", e.what());
+        }
+        printf("rawacceld: settings updated via IPC\n");
+    };
+    handlers.reset = [&] {
+        auto defaults = rawaccel_linux::settings_from_json("{}");
+        {
+            std::lock_guard lock(settings_mutex);
+            active_settings = defaults;
+        }
+        device_manager.apply_settings(defaults);
+        printf("rawacceld: acceleration turned off via IPC\n");
+    };
+    handlers.active = [&] {
+        std::lock_guard lock(settings_mutex);
+        return active_settings;
+    };
+    handlers.saved = [&] {
+        std::lock_guard lock(settings_mutex);
+        return saved_settings;
+    };
+    handlers.devices = [&] {
+        auto list = nlohmann::json::array();
+        for (const auto& dev : device_manager.connected_devices())
+            list.push_back({{"name", dev.name},
+                            {"id", rawaccel_linux::make_device_id(dev.vendor, dev.product)}});
+        return list;
+    };
+    rawaccel_linux::IpcServer ipc_server(handlers);
 
     ipc_ptr.store(&ipc_server, std::memory_order_release);
     printf("rawacceld: listening on %s\n", rawaccel_ipc::SOCKET_PATH);
@@ -165,7 +189,7 @@ int main(int argc, char** argv) {
                 auto s = rawaccel_linux::load_settings_file(SETTINGS_PATH);
                 {
                     std::lock_guard lock(settings_mutex);
-                    current_settings = s;
+                    active_settings = saved_settings = s;
                 }
                 device_manager.apply_settings(s);
                 printf("rawacceld: reloaded settings from file\n");

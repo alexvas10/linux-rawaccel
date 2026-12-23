@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SettingsLoader.hpp"
+#include "ipc_protocol.hpp"
 
 #include <atomic>
 #include <functional>
@@ -10,29 +11,35 @@
 
 namespace rawaccel_linux {
 
-using SettingsWriteCallback = std::function<void(const LoadedSettings&)>;
+struct IpcHandlers {
+    // A client sent new settings: activate and save them.
+    std::function<void(const LoadedSettings&)> write;
+    // Turn acceleration off without touching the saved settings.
+    std::function<void()> reset;
+    // The settings in effect, and the ones that were last saved.
+    std::function<LoadedSettings()> active;
+    std::function<LoadedSettings()> saved;
+    // Connected mice as [{"name": ..., "id": ...}].
+    std::function<nlohmann::json()> devices;
+};
 
 class IpcServer {
 public:
-    // on_write is called when a GUI sends new settings.
-    // get_current returns the current active settings for READ requests.
-    // get_device_count returns the number of grabbed mice (for READ status).
-    IpcServer(SettingsWriteCallback on_write,
-              std::function<LoadedSettings()> get_current,
-              std::function<int()> get_device_count = nullptr);
+    explicit IpcServer(IpcHandlers handlers,
+                       std::string socket_path = rawaccel_ipc::SOCKET_PATH);
     ~IpcServer();
 
     IpcServer(const IpcServer&) = delete;
     IpcServer& operator=(const IpcServer&) = delete;
 
-    // Broadcast pre-acceleration mouse event to all SUBSCRIBE clients.
-    void broadcast_event(double x, double y, double time_ms);
+    // Send a message to all SUBSCRIBE clients.
+    void broadcast(const nlohmann::json& msg);
+    bool has_subscribers() const;
 
 private:
     int server_fd_ = -1;
-    SettingsWriteCallback on_write_;
-    std::function<LoadedSettings()> get_current_;
-    std::function<int()> get_device_count_;
+    IpcHandlers handlers_;
+    std::string socket_path_;
 
     std::thread accept_thread_;
     std::atomic<bool> running_{false};

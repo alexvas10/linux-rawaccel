@@ -16,9 +16,17 @@
 
 namespace rawaccel_linux {
 
+struct ConnectedDevice {
+    std::string name;
+    unsigned vendor;
+    unsigned product;
+};
+
 class DeviceManager {
 public:
-    explicit DeviceManager(EventCallback event_cb = nullptr);
+    // on_change is called after mice are connected or disconnected.
+    explicit DeviceManager(EventCallback event_cb = nullptr,
+                           std::function<void()> on_change = nullptr);
     ~DeviceManager();
 
     DeviceManager(const DeviceManager&) = delete;
@@ -26,10 +34,12 @@ public:
 
     void apply_settings(const LoadedSettings& s);
     int mouse_count() const;
+    std::vector<ConnectedDevice> connected_devices() const;
 
 private:
     std::unique_ptr<VirtualMouse> virtual_mouse_;
     EventCallback event_cb_;
+    std::function<void()> on_change_;
 
     mutable std::mutex devices_mutex_;
     std::unordered_map<std::string, std::unique_ptr<MouseDevice>> devices_;

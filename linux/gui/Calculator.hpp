@@ -11,8 +11,6 @@ struct ChartData {
     QList<QPointF> sensitivity; // (in_velocity, sensitivity_ratio)
     QList<QPointF> velocity;    // (in_velocity, out_velocity)
     QList<QPointF> gain;        // (in_velocity, gain)
-    double max_accel = 1.0;
-    double min_accel = 1.0;
 };
 
 // Chart data sets: combined and separate X/Y
@@ -28,12 +26,10 @@ public:
 
     // dpi affects the max velocity range on the x-axis.
     // Returns chart data for the given profile settings.
-    AllChartData calculate(const rawaccel::modifier_settings& settings, double dpi = 1600.0);
+    AllChartData calculate(const rawaccel::modifier_settings& settings, double dpi);
 
-    // Single dot for a specific real mouse event (for overlay).
-    // Returns {in_velocity, out_sensitivity_ratio}.
-    QPointF calculate_dot(const rawaccel::modifier_settings& settings,
-                          int raw_x, int raw_y, double time_ms);
+    // The point on a chart line at an input velocity, limited to the ends of the line.
+    static QPointF pointAt(const QList<QPointF>& line, double in_velocity);
 
 private:
     struct SimInput {
@@ -45,7 +41,6 @@ private:
 
     static constexpr double MAX_MULTIPLIER = 0.05;
     static constexpr int    RESOLUTION     = 500;
-    static constexpr int    ANGLE_DIVISIONS = 19;
 
     static const double SLOW_MOVEMENTS[];
 

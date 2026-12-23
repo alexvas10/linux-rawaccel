@@ -10,11 +10,14 @@
 namespace SettingsManager {
 
 static constexpr const char* SYSTEM_SETTINGS = "/etc/rawaccel/settings.json";
-static constexpr const char* USER_CACHE_PATH = nullptr; // resolved at runtime
 
 // Returns the user cache path (~/.config/rawaccel/settings.json)
 std::string userCachePath();
-std::string guiPrefsPath();
+
+// The part of a settings document that holds the profiles and devices: the
+// document itself, or its "Driver settings" object in files from old versions.
+nlohmann::json& configNode(nlohmann::json& root);
+const nlohmann::json& configNode(const nlohmann::json& root);
 
 // Convert C++ profile → Windows-compatible JSON object.
 // If `base` is the previously loaded settings document, fields without GUI
@@ -27,7 +30,10 @@ nlohmann::json profileToJson(const rawaccel::modifier_settings& settings,
 // Convert Windows-compatible JSON → C++ profile
 rawaccel::modifier_settings profileFromJson(const nlohmann::json& j);
 
-// Load from file (tries system path first, falls back to user cache)
+// Whether two sets give the same acceleration, ignoring fields their mode doesn't use.
+bool equivalent(const rawaccel::accel_args& a, const rawaccel::accel_args& b);
+
+// Load from file; null if it is missing or malformed.
 nlohmann::json loadJson(const std::string& path);
 
 // Save to file

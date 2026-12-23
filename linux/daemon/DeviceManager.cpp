@@ -15,8 +15,9 @@
 
 namespace rawaccel_linux {
 
-DeviceManager::DeviceManager(EventCallback event_cb)
+DeviceManager::DeviceManager(EventCallback event_cb, std::function<void()> on_change)
     : event_cb_(std::move(event_cb))
+    , on_change_(std::move(on_change))
 {
     virtual_mouse_ = std::make_unique<VirtualMouse>("rawaccel");
 
@@ -58,6 +59,14 @@ void DeviceManager::apply_settings(const LoadedSettings& s) {
 int DeviceManager::mouse_count() const {
     std::lock_guard lock(devices_mutex_);
     return static_cast<int>(devices_.size());
+}
+
+std::vector<ConnectedDevice> DeviceManager::connected_devices() const {
+    std::lock_guard lock(devices_mutex_);
+    std::vector<ConnectedDevice> out;
+    for (const auto& [path, dev] : devices_)
+        out.push_back({dev->device_name(), dev->vendor_id(), dev->product_id()});
+    return out;
 }
 
 void DeviceManager::enumerate_devices() {
@@ -173,12 +182,15 @@ void DeviceManager::reenumerate_all() {
 
     fprintf(stderr, "rawacceld: hotplug re-enumerate: %d mouse(s) active\n",
             mouse_count());
+    if (on_change_) on_change_();
 }
 
 void DeviceManager::configure(MouseDevice& dev, const LoadedSettings& s) const {
     const auto name = dev.device_name();
     const auto resolved = resolve_device(s, name, dev.vendor_id(), dev.product_id());
-    dev.update_settings(*resolved.modifier, resolved.config);
+    // The GUI charts show the first profile, so only its mice belong on them
+    const bool charted = !resolved.config.disable && resolved.modifier == &s.profiles.front();
+    dev.update_settings(*resolved.modifier, resolved.config, charted);
 
     // The name and id are what a "devices" entry needs to target this mouse
     fprintf(stderr, "rawacceld: '%s' (VID_%04X&PID_%04X) using profile '%s'\n",

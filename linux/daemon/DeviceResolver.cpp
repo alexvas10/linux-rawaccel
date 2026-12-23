@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cwchar>
 
 namespace rawaccel_linux {
@@ -50,11 +51,17 @@ std::optional<std::pair<unsigned, unsigned>> parse_vid_pid(const std::string& id
     return std::make_pair(*vid, *pid);
 }
 
-static bool matches(const rawaccel::device_settings& ds, const std::string& name,
-                    unsigned vendor, unsigned product) {
-    auto ids = parse_vid_pid(wchar_to_utf8(ds.id));
+std::string make_device_id(unsigned vendor, unsigned product) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "HID\\VID_%04X&PID_%04X", vendor & 0xFFFF, product & 0xFFFF);
+    return buf;
+}
+
+bool entry_matches(const std::string& entry_id, const std::string& entry_name,
+                   const std::string& name, unsigned vendor, unsigned product) {
+    auto ids = parse_vid_pid(entry_id);
     if (ids && ids->first == vendor && ids->second == product) return true;
-    return !name.empty() && wchar_to_utf8(ds.name) == name;
+    return !name.empty() && entry_name == name;
 }
 
 ResolvedDevice resolve_device(const LoadedSettings& s, const std::string& name,
@@ -62,7 +69,8 @@ ResolvedDevice resolve_device(const LoadedSettings& s, const std::string& name,
     ResolvedDevice out{&s.profiles.front(), s.default_device_cfg};
 
     for (const auto& ds : s.devices) {
-        if (!matches(ds, name, vendor, product)) continue;
+        if (!entry_matches(wchar_to_utf8(ds.id), wchar_to_utf8(ds.name), name, vendor, product))
+            continue;
 
         out.config = ds.config;
         // An unknown profile name falls back to the first profile, as on Windows

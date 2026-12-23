@@ -89,11 +89,14 @@ unsigned MouseDevice::product_id() const {
 }
 
 void MouseDevice::update_settings(const rawaccel::modifier_settings& settings,
-                                   const rawaccel::device_config& config)
+                                   const rawaccel::device_config& config,
+                                   bool report_motion)
 {
     std::unique_lock lock(settings_mutex_);
-    settings_ = settings;
-    input_    = make_input_params(config);
+    settings_      = settings;
+    input_         = make_input_params(config);
+    normalized_    = config.dpi > 0;
+    report_motion_ = report_motion;
     reinit_modifier();
 }
 
@@ -194,8 +197,6 @@ void MouseDevice::run_loop() {
                     delta_ms = input_.report_time(measured_ms);
                 }
 
-                if (event_cb_) event_cb_(acc_x, acc_y, delta_ms);
-
                 process_event(acc_x, acc_y, delta_ms);
                 acc_x = 0;
                 acc_y = 0;
@@ -209,6 +210,8 @@ done:
 void MouseDevice::process_event(int raw_x, int raw_y, double delta_ms) {
     int emit_x = raw_x;
     int emit_y = raw_y;
+    bool report = false;
+    MotionEvent event{};
 
     {
         std::shared_lock lock(settings_mutex_);
@@ -229,10 +232,14 @@ void MouseDevice::process_event(int raw_x, int raw_y, double delta_ms) {
                 frac_y_ = y - emit_y;
             }
         }
+        report = report_motion_;
+        event = {raw_x, raw_y, emit_x, emit_y, delta_ms, input_.dpi_factor, normalized_};
     }
 
     if (emit_x || emit_y)
         virtual_mouse_.emit_motion(emit_x, emit_y);
+
+    if (report && event_cb_) event_cb_(event);
 }
 
 } // namespace rawaccel_linux

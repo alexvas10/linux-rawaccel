@@ -1,113 +1,104 @@
 #include "MainWindow.hpp"
 
-#include <QApplication>
+#include "DeviceMenu.hpp"
+#include "rawaccel-version.h"
+
 #include <QActionGroup>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QDesktopServices>
 #include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QScrollArea>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QStyle>
-#include <QLabel>
-#include <QMessageBox>
-#include <QSplitter>
+#include <QToolButton>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QWidgetAction>
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle("rawaccel");
+static constexpr int WRITE_DELAY_MS = static_cast<int>(rawaccel::WRITE_DELAY);
+static constexpr int DEFAULT_CHART_DPI       = 1200;
+static constexpr int DEFAULT_CHART_POLL_RATE = 1000;
+
+MainWindow::MainWindow(QWidget* parent, const QString& socket_path) : QMainWindow(parent) {
+    setWindowTitle("Raw Accel");
     resize(1200, 700);
 
     // Remember the system look so the theme menu can restore it
     default_style_   = QApplication::style()->objectName();
     default_palette_ = QApplication::palette();
 
-    write_delay_timer_ = new QTimer(this);
-    write_delay_timer_->setSingleShot(true);
-
-    // Build central layout
     auto* central = new QWidget(this);
     setCentralWidget(central);
     auto* hl = new QHBoxLayout(central);
     hl->setContentsMargins(4, 4, 4, 4);
     hl->setSpacing(6);
 
-    // Left: scrollable settings panel
-    auto* scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setFixedWidth(400);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setWidget(buildSettingsPanel());
-    hl->addWidget(scroll);
+    scroll_ = new QScrollArea(this);
+    scroll_->setWidgetResizable(true);
+    scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll_->setWidget(buildSettingsPanel());
+    hl->addWidget(scroll_);
 
-    // Right: charts
     charts_ = new AccelCharts(this);
     hl->addWidget(charts_, 1);
 
-    // Status bar
-    status_label_ = new QLabel("Initializing...", this);
+    status_label_ = new QLabel("Connecting...", this);
     statusBar()->addWidget(status_label_);
 
-    // Wire AccelGUI coordinator
-    accel_gui_ = new AccelGUI(this);
-    accel_gui_->setCharts(charts_);
-    accel_gui_->setDpiSpin(dpi_spin_);
-    accel_gui_->setPollRateSpin(poll_spin_);
-    accel_gui_->setOutputDpiOpt(output_dpi_opt_);
-    accel_gui_->setYxRatioOpt(yx_ratio_opt_);
-    accel_gui_->setRotationOpt(rotation_opt_);
-    accel_gui_->setSnapOpt(snap_opt_);
-    accel_gui_->setSpeedCapOpt(speed_cap_opt_);
-    accel_gui_->setLpNormOpt(lp_norm_opt_);
-    accel_gui_->setDomainXOpt(domain_x_opt_);
-    accel_gui_->setDomainYOpt(domain_y_opt_);
-    accel_gui_->setRangeXOpt(range_x_opt_);
-    accel_gui_->setRangeYOpt(range_y_opt_);
-    accel_gui_->setWholeCheck(whole_check_);
-    accel_gui_->setAccelPanelX(panel_x_);
-    accel_gui_->setAccelPanelY(panel_y_);
-    accel_gui_->setXYLockCheck(xy_lock_check_);
-    accel_gui_->setStatusLabel(status_label_);
+    setupMenuBar();
 
-    // Connect param changes to chart refresh
-    for (auto* w : {output_dpi_opt_, rotation_opt_, snap_opt_,
-                    speed_cap_opt_, lp_norm_opt_, domain_x_opt_,
-                    domain_y_opt_, range_x_opt_, range_y_opt_})
-        connect(w, &OptionWidget::valueChanged, accel_gui_, &AccelGUI::onParamChanged);
+    accel_gui_ = new AccelGUI(form_, charts_, this, socket_path);
+    connect(accel_gui_, &AccelGUI::statusChanged, this, [this](const QString& text, bool error) {
+        status_label_->setText(text);
+        status_label_->setStyleSheet(error ? "color: #d04040;" : "");
+    });
+    connect(accel_gui_, &AccelGUI::lastMoveChanged, last_move_label_, &QLabel::setText);
+    connect(accel_gui_, &AccelGUI::badInput, this,
+            [this](const QString& message) { QMessageBox::warning(this, "bad input", message); });
+    connect(accel_gui_, &AccelGUI::daemonError, this,
+            [this](const QString& message) { QMessageBox::warning(this, "Raw Accel", message); });
 
-    connect(yx_ratio_opt_, &LockableOption::valueChanged, accel_gui_, &AccelGUI::onParamChanged);
-    connect(whole_check_, &QCheckBox::toggled, this, &MainWindow::onWholeChanged);
-    connect(panel_x_, &AccelTypePanel::changed, accel_gui_, &AccelGUI::onParamChanged);
-    connect(panel_y_, &AccelTypePanel::changed, accel_gui_, &AccelGUI::onParamChanged);
-    connect(dpi_spin_,  QOverload<int>::of(&QSpinBox::valueChanged), accel_gui_, &AccelGUI::onParamChanged);
-    connect(poll_spin_, QOverload<int>::of(&QSpinBox::valueChanged), accel_gui_, &AccelGUI::onParamChanged);
-
-    connect(apply_btn_, &QPushButton::clicked, this, &MainWindow::onApplyClicked);
-    connect(reset_btn_, &QPushButton::clicked, this, &MainWindow::onResetClicked);
-
-    // Write delay: re-enable buttons after 1 second (matches Windows behavior)
-    connect(write_delay_timer_, &QTimer::timeout, this, [this]{
+    write_delay_timer_ = new QTimer(this);
+    write_delay_timer_->setSingleShot(true);
+    write_delay_timer_->setInterval(WRITE_DELAY_MS);
+    connect(write_delay_timer_, &QTimer::timeout, this, [this] {
+        apply_btn_->setText("Apply");
+        reset_btn_->setText("Reset");
         apply_btn_->setEnabled(true);
         reset_btn_->setEnabled(true);
-        apply_btn_->setText("Apply");
+        device_menu_act_->setEnabled(true);
     });
-
-    setupMenuBar();
+    connect(apply_btn_, &QPushButton::clicked, this, [this] {
+        startWriteDelay(apply_btn_);
+        accel_gui_->apply();
+    });
+    connect(reset_btn_, &QPushButton::clicked, this, [this] {
+        startWriteDelay(reset_btn_);
+        accel_gui_->reset();
+    });
 
     // Restore persisted window layout
     QSettings settings;
     restoreGeometry(settings.value("window/geometry").toByteArray());
     charts_->restoreSplitterState(settings.value("window/chartSplitter").toByteArray());
-
-    accel_gui_->setApplyOnStartup(auto_apply_act_->isChecked());
+    updateComponentLayout();
 
     // Initialize after event loop starts
-    QMetaObject::invokeMethod(this, [this]{ accel_gui_->initialize(); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this] { accel_gui_->initialize(auto_apply_act_->isChecked()); },
+                              Qt::QueuedConnection);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/chartSplitter", charts_->splitterState());
+    settings.setValue("charts/dpi", form_.chart_dpi->value());
+    settings.setValue("charts/pollRate", form_.chart_poll_rate->value());
     settings.setValue("view/showVelocityGain", vel_gain_act_->isChecked());
     settings.setValue("view/showLastMouseMove", last_move_act_->isChecked());
     settings.setValue("view/logScaleX", log_x_act_->isChecked());
@@ -115,216 +106,300 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     QMainWindow::closeEvent(event);
 }
 
+// A framed panel that opens and closes when its title is clicked
+static QFrame* makeSection(const QString& title, const QList<QWidget*>& contents) {
+    auto* frame = new QFrame;
+    frame->setObjectName("sectionPanel");
+    auto* vl = new QVBoxLayout(frame);
+    vl->setContentsMargins(0, 4, 0, 4);
+    vl->setSpacing(4);
+
+    auto* button = new QToolButton(frame);
+    button->setCheckable(true);
+    button->setAutoRaise(true);
+    button->setObjectName("sectionTitle");
+    vl->addWidget(button);
+
+    auto* body = new QWidget(frame);
+    auto* bl = new QVBoxLayout(body);
+    bl->setContentsMargins(0, 0, 0, 0);
+    bl->setSpacing(4);
+    for (auto* w : contents) bl->addWidget(w);
+    vl->addWidget(body);
+
+    auto toggle = [button, body, title](bool open) {
+        button->setText(title + (open ? " \u25B2" : " \u25BC"));
+        body->setVisible(open);
+    };
+    QObject::connect(button, &QToolButton::toggled, body, toggle);
+    toggle(false);
+    return frame;
+}
+
 QWidget* MainWindow::buildSettingsPanel() {
     auto* panel = new QWidget;
-    auto* vl    = new QVBoxLayout(panel);
+    auto* vl = new QVBoxLayout(panel);
     vl->setContentsMargins(4, 4, 4, 4);
-    vl->setSpacing(6);
+    vl->setSpacing(4);
 
-    // DPI / Poll Rate row
-    auto* chart_scale_group = new QGroupBox("Chart Scale", panel);
-    auto* chl = new QHBoxLayout(chart_scale_group);
-    dpi_spin_ = new QSpinBox(panel);
-    dpi_spin_->setRange(100, 32000);
-    dpi_spin_->setValue(1600);
-    dpi_spin_->setPrefix("DPI: ");
-    poll_spin_ = new QSpinBox(panel);
-    poll_spin_->setRange(125, 8000);
-    poll_spin_->setValue(1000);
-    poll_spin_->setPrefix("Hz: ");
-    chl->addWidget(dpi_spin_);
-    chl->addWidget(poll_spin_);
-    vl->addWidget(chart_scale_group);
+    // Column headings
+    auto* current = makeActiveLabel(panel);
+    current->setText("Current");
+    lock_label_ = new QLabel("Lock X & Y", panel);
+    lock_label_->setFixedWidth(OptionColumns::LOCK);
+    lock_label_->setAlignment(Qt::AlignCenter);
+    auto* header = new QHBoxLayout;
+    header->setSpacing(4);
+    header->addSpacing(OptionColumns::LABEL + OptionColumns::FIELD + 8);
+    header->addWidget(current);
+    header->addWidget(lock_label_);
+    header->addStretch();
+    vl->addLayout(header);
 
-    // Sensitivity section
-    auto* sens_group = new QGroupBox("Sensitivity", panel);
-    auto* sl = new QVBoxLayout(sens_group);
-    output_dpi_opt_ = new OptionWidget("Output DPI", panel);
-    output_dpi_opt_->setValue(1000.0);
-    output_dpi_opt_->setRange(1, 100000);
-    yx_ratio_opt_   = new LockableOption("Y/X Ratio",  panel);
-    yx_ratio_opt_->setValue(1.0);
-    rotation_opt_   = new OptionWidget("Rotation °",   panel);
-    snap_opt_       = new OptionWidget("Snap Angle °", panel);
-    snap_opt_->setRange(0, 45);
-    speed_cap_opt_  = new OptionWidget("Speed Cap",    panel);
-    speed_cap_opt_->setRange(0, 1e9);
-    for (auto* w : {output_dpi_opt_, rotation_opt_, snap_opt_, speed_cap_opt_})
-        sl->addWidget(w);
-    sl->addWidget(yx_ratio_opt_);
-    vl->addWidget(sens_group);
+    form_.sensitivity = new OptionWidget("Sens Multiplier", panel);
+    form_.yx_ratio    = new LockableOption("Y to X ratio", 1, panel);
+    form_.rotation    = new OptionWidget("Rotation", panel);
+    vl->addWidget(form_.sensitivity);
+    vl->addWidget(form_.yx_ratio);
 
-    // Anisotropy section (collapsible group box)
-    aniso_group_ = new QGroupBox("Anisotropy", panel);
-    aniso_group_->setCheckable(true);
-    aniso_group_->setChecked(false);
-    auto* al = new QVBoxLayout(aniso_group_);
-    whole_check_ = new QCheckBox("Whole / Combined (uncheck for By Component)", panel);
-    whole_check_->setChecked(true);
-    lp_norm_opt_ = new OptionWidget("Lp Norm",  panel);
-    lp_norm_opt_->setValue(2.0);
-    lp_norm_opt_->setRange(0.1, 32.0);
-    domain_x_opt_ = new OptionWidget("Domain X", panel);
-    domain_x_opt_->setValue(1.0);
-    domain_y_opt_ = new OptionWidget("Domain Y", panel);
-    domain_y_opt_->setValue(1.0);
-    range_x_opt_  = new OptionWidget("Range X",  panel);
-    range_x_opt_->setValue(1.0);
-    range_y_opt_  = new OptionWidget("Range Y",  panel);
-    range_y_opt_->setValue(1.0);
-    for (auto* w : {whole_check_})
-        al->addWidget(w);
-    for (auto* w : {lp_norm_opt_, domain_x_opt_, domain_y_opt_, range_x_opt_, range_y_opt_})
-        al->addWidget(w);
-    vl->addWidget(aniso_group_);
+    // The X/Y lock shares the rotation row, under the other lock
+    form_.xy_lock = new QCheckBox(panel);
+    form_.xy_lock->setToolTip("Use the same acceleration settings for X and Y");
+    form_.xy_lock->setChecked(true);
+    auto* lock_cell = new QWidget(panel);
+    lock_cell->setFixedWidth(OptionColumns::LOCK);
+    auto* lock_layout = new QHBoxLayout(lock_cell);
+    lock_layout->setContentsMargins(0, 0, 0, 0);
+    lock_layout->addWidget(form_.xy_lock, 0, Qt::AlignCenter);
+    auto* rotation_row = new QHBoxLayout;
+    rotation_row->setSpacing(4);
+    rotation_row->addWidget(form_.rotation);
+    rotation_row->addWidget(lock_cell);
+    rotation_row->addStretch();
+    vl->addLayout(rotation_row);
 
-    // X/Y lock
-    xy_lock_check_ = new QCheckBox("Use same settings for X and Y", panel);
-    xy_lock_check_->setChecked(true);
-    vl->addWidget(xy_lock_check_);
+    form_.panel_x = new AccelTypePanel(panel);
+    form_.panel_y = new AccelTypePanel(panel);
+    form_.panel_y->setTitle("Y", true);
+    auto* sets = new QHBoxLayout;
+    sets->setSpacing(8);
+    sets->addWidget(form_.panel_x);
+    sets->addWidget(form_.panel_y);
+    vl->addLayout(sets);
 
-    // Acceleration panels
-    panel_x_ = new AccelTypePanel("Acceleration", panel);
-    vl->addWidget(panel_x_);
+    // Anisotropy
+    form_.whole        = new QCheckBox("Whole");
+    form_.by_component = new QCheckBox("By Component");
+    form_.whole->setChecked(true);
+    auto* combine = new QButtonGroup(panel);
+    combine->setExclusive(true);
+    combine->addButton(form_.whole);
+    combine->addButton(form_.by_component);
+    auto* combine_row = new QWidget;
+    auto* combine_layout = new QHBoxLayout(combine_row);
+    combine_layout->setContentsMargins(OptionColumns::LABEL + 4, 0, 0, 0);
+    combine_layout->addWidget(form_.whole);
+    combine_layout->addWidget(form_.by_component);
+    combine_layout->addStretch();
 
-    panel_y_ = new AccelTypePanel("Y Acceleration", panel);
-    panel_y_->setVisible(false);
-    vl->addWidget(panel_y_);
+    auto* aniso_header = new QWidget;
+    auto* aniso_layout = new QHBoxLayout(aniso_header);
+    aniso_layout->setContentsMargins(OptionColumns::LABEL + 4, 0, 0, 0);
+    aniso_layout->setSpacing(4);
+    for (const char* axis : {"X", "Y"}) {
+        auto* label = new QLabel(axis, aniso_header);
+        label->setFixedWidth((OptionColumns::FIELD - 4) / 2);
+        label->setAlignment(Qt::AlignCenter);
+        aniso_layout->addWidget(label);
+    }
+    auto* aniso_current = makeActiveLabel(aniso_header);
+    aniso_current->setText("Current");
+    aniso_layout->addWidget(aniso_current);
+    aniso_layout->addStretch();
 
-    connect(xy_lock_check_, &QCheckBox::toggled, panel_y_, [this](bool locked){
-        panel_y_->setVisible(!locked);
-    });
+    form_.domain  = new OptionXYWidget("Domain");
+    form_.range   = new OptionXYWidget("Range");
+    form_.lp_norm = new OptionWidget("Lp Norm");
+    vl->addWidget(makeSection("Anisotropy", {aniso_header, form_.domain, form_.range,
+                                             form_.lp_norm, combine_row}));
 
-    // Apply / Reset buttons
-    auto* btn_layout = new QHBoxLayout;
+    // Settings the Windows GUI leaves to settings.json
+    form_.snap      = new OptionWidget("Angle Snapping");
+    form_.speed_cap = new OptionWidget("Input Speed Cap");
+    form_.snap->setToolTip("Degrees, from 0 to 45");
+    form_.speed_cap->setToolTip("0 for no cap");
+    vl->addWidget(makeSection("More", {form_.snap, form_.speed_cap}));
+
     apply_btn_ = new QPushButton("Apply", panel);
     apply_btn_->setDefault(true);
     reset_btn_ = new QPushButton("Reset", panel);
-    btn_layout->addWidget(apply_btn_);
-    btn_layout->addWidget(reset_btn_);
-    vl->addLayout(btn_layout);
+    reset_btn_->setToolTip("Turns acceleration off until settings are applied again or the "
+                           "daemon restarts. Saved settings are kept.");
+    auto* buttons = new QHBoxLayout;
+    buttons->addWidget(apply_btn_);
+    buttons->addWidget(reset_btn_);
+    vl->addSpacing(8);
+    vl->addLayout(buttons);
 
-    vl->addStretch();
+    last_move_label_ = new QLabel("Last (x, y): (x, y)", panel);
+    last_move_label_->setAlignment(Qt::AlignCenter);
+    vl->addWidget(last_move_label_);
+    vl->addStretch(1);
+
+    connect(form_.xy_lock, &QCheckBox::toggled, this, &MainWindow::updateComponentLayout);
+    connect(form_.whole, &QCheckBox::toggled, this, &MainWindow::updateComponentLayout);
     return panel;
+}
+
+void MainWindow::updateComponentLayout() {
+    const bool whole = form_.whole->isChecked();
+    const bool two_sets = !whole && !form_.xy_lock->isChecked();
+
+    form_.lp_norm->setAvailable(whole);
+    form_.xy_lock->setVisible(!whole);
+    form_.panel_y->setVisible(two_sets);
+    form_.panel_x->setTitle(whole ? "" : two_sets ? "X" : "X = Y");
+
+    auto* panel = scroll_->widget();
+    panel->layout()->activate();
+    scroll_->setFixedWidth(panel->minimumSizeHint().width()
+                           + scroll_->verticalScrollBar()->sizeHint().width());
 }
 
 void MainWindow::setupMenuBar() {
     QSettings settings;
-    auto* view_menu = menuBar()->addMenu("View");
 
-    vel_gain_act_ = view_menu->addAction("Show Velocity && Gain Charts");
+    // Desktops with a global menu would take the menus out of the window, and
+    // the DPI and poll rate fields can't be shown there
+    menuBar()->setNativeMenuBar(false);
+
+    // ── Charts ──
+    auto* charts_menu = menuBar()->addMenu("&Charts");
+    auto* scale_menu  = charts_menu->addMenu("Scale by Mouse Settings");
+    auto add_field = [&](const QString& name, const QString& key, int fallback) {
+        double saved = settings.value(key, fallback).toDouble();
+        auto* field = new NumberField(saved >= 1 ? saved : fallback, 1, 1e6);
+        auto* row   = new QWidget;
+        auto* hl    = new QHBoxLayout(row);
+        hl->setContentsMargins(12, 4, 12, 4);
+        auto* label = new QLabel(name, row);
+        label->setFixedWidth(70);
+        field->setFixedWidth(80);
+        hl->addWidget(label);
+        hl->addWidget(field);
+        auto* action = new QWidgetAction(scale_menu);
+        action->setDefaultWidget(row);
+        scale_menu->addAction(action);
+        return field;
+    };
+    form_.chart_dpi       = add_field("DPI", "charts/dpi", DEFAULT_CHART_DPI);
+    form_.chart_poll_rate = add_field("Poll Rate", "charts/pollRate", DEFAULT_CHART_POLL_RATE);
+    auto* rescale = scale_menu->addAction("Re-scale by above");
+    connect(rescale, &QAction::triggered, this, [this] { accel_gui_->rescaleCharts(); });
+
+    vel_gain_act_ = charts_menu->addAction("Show Velocity && Gain");
     vel_gain_act_->setCheckable(true);
-    connect(vel_gain_act_, &QAction::toggled, this, &MainWindow::onToggleVelocityGain);
+    connect(vel_gain_act_, &QAction::toggled, charts_, &AccelCharts::setShowVelocityAndGain);
     vel_gain_act_->setChecked(settings.value("view/showVelocityGain", false).toBool());
 
-    last_move_act_ = view_menu->addAction("Show Last Mouse Move");
+    last_move_act_ = charts_menu->addAction("Show Last Mouse Move");
     last_move_act_->setCheckable(true);
-    connect(last_move_act_, &QAction::toggled,
-            accel_gui_, &AccelGUI::setShowLastMouseMove);
+    last_move_act_->setChecked(true);
+    connect(last_move_act_, &QAction::toggled, charts_, &AccelCharts::setShowLastMove);
     last_move_act_->setChecked(settings.value("view/showLastMouseMove", true).toBool());
-    accel_gui_->setShowLastMouseMove(last_move_act_->isChecked());
 
-    log_x_act_ = view_menu->addAction("Log-Scale X Axis");
+    log_x_act_ = charts_menu->addAction("Log-Scale X Axis");
     log_x_act_->setCheckable(true);
-    connect(log_x_act_, &QAction::toggled, this, [this](bool checked){
-        charts_->setLogScaleX(checked);
-        accel_gui_->onParamChanged(); // refresh so ranges land on the new axis
-    });
+    connect(log_x_act_, &QAction::toggled, charts_, &AccelCharts::setLogScaleX);
     log_x_act_->setChecked(settings.value("view/logScaleX", false).toBool());
 
-    auto* theme_menu  = view_menu->addMenu("Theme");
+    // ── Advanced ──
+    auto* advanced_menu = menuBar()->addMenu("&Advanced");
+    auto_apply_act_ = advanced_menu->addAction("Apply Settings.json On GUI Startup");
+    auto_apply_act_->setCheckable(true);
+    auto_apply_act_->setChecked(settings.value("advanced/applyOnStartup", false).toBool());
+    device_menu_act_ = advanced_menu->addAction("Device Menu");
+    connect(device_menu_act_, &QAction::triggered, this, &MainWindow::openDeviceMenu);
+
+    // ── Themes ──
+    auto* themes_menu = menuBar()->addMenu("&Themes");
     auto* theme_group = new QActionGroup(this);
-    theme_group->setExclusive(true);
-    theme_system_act_ = theme_menu->addAction("System");
-    theme_light_act_  = theme_menu->addAction("Light");
-    theme_dark_act_   = theme_menu->addAction("Dark");
-    for (auto* act : {theme_system_act_, theme_light_act_, theme_dark_act_}) {
+    const auto schemes = ThemeFiles::load();
+    auto add_theme = [&](const QString& label, const QString& name) {
+        auto* act = themes_menu->addAction(label);
         act->setCheckable(true);
+        act->setData(name);
         theme_group->addAction(act);
-    }
-    QString saved_theme = settings.value("view/theme", "system").toString();
-    (saved_theme == "dark"  ? theme_dark_act_
-     : saved_theme == "light" ? theme_light_act_
-     : theme_system_act_)->setChecked(true);
-    applyTheme(saved_theme);
-    connect(theme_group, &QActionGroup::triggered, this, [this](QAction* act){
-        QString name = act == theme_dark_act_  ? "dark"
-                     : act == theme_light_act_ ? "light" : "system";
-        applyTheme(name);
+        return act;
+    };
+    auto* system_act = add_theme("System", "");
+    themes_menu->addSeparator();
+    for (const auto& scheme : schemes) add_theme(scheme.name, scheme.name);
+    themes_menu->addSeparator();
+    connect(themes_menu->addAction("Open Themes Folder"), &QAction::triggered, this,
+            [] { QDesktopServices::openUrl(QUrl::fromLocalFile(ThemeFiles::directory())); });
+
+    // Earlier versions stored "system", "light" or "dark"
+    QString saved = settings.value("view/theme").toString();
+    if (saved == "light") saved = "Light Theme";
+    else if (saved == "dark") saved = "Dark Theme";
+
+    system_act->setChecked(true);
+    for (auto* act : theme_group->actions())
+        if (act->data().toString() == saved) act->setChecked(true);
+    applyTheme(theme_group->checkedAction()->data().toString(), schemes);
+
+    connect(theme_group, &QActionGroup::triggered, this, [this](QAction* act) {
+        const QString name = act->data().toString();
+        applyTheme(name, ThemeFiles::load()); // picks up edits to the files
         QSettings().setValue("view/theme", name);
     });
 
-    auto* advanced_menu = menuBar()->addMenu("Advanced");
-    auto_apply_act_ = advanced_menu->addAction("Apply Settings On GUI Startup");
-    auto_apply_act_->setCheckable(true);
-    auto_apply_act_->setChecked(settings.value("advanced/applyOnStartup", false).toBool());
-
-    auto* help_menu = menuBar()->addMenu("Help");
-    auto* about_act = help_menu->addAction("About");
-    connect(about_act, &QAction::triggered, this, [this]{
-        QMessageBox::about(this, "rawaccel",
-            "rawaccel for Linux\n\n"
-            "Port of the Windows rawaccel mouse acceleration tool.\n"
-            "Settings files are compatible with the Windows version.");
+    // ── Help ──
+    auto* help_menu = menuBar()->addMenu("&Help");
+    connect(help_menu->addAction("&About"), &QAction::triggered, this, [this] {
+        QMessageBox::about(this, "About Raw Accel",
+            QString("Raw Accel for Linux\n\nBased on Raw Accel %1\n\n"
+                    "An unofficial port of the Windows mouse acceleration driver. "
+                    "Settings files work in both.").arg(RA_VER_STRING));
     });
 }
 
-void MainWindow::onApplyClicked() {
+void MainWindow::startWriteDelay(QPushButton* clicked) {
     apply_btn_->setEnabled(false);
     reset_btn_->setEnabled(false);
-    apply_btn_->setText("Delay…");
-    accel_gui_->onApply();
-    write_delay_timer_->start(1000);
+    device_menu_act_->setEnabled(false);
+    clicked->setText(QString("Delay : %1 ms").arg(WRITE_DELAY_MS));
+    write_delay_timer_->start();
 }
 
-void MainWindow::onResetClicked() {
-    accel_gui_->onReset();
+void MainWindow::openDeviceMenu() {
+    DeviceMenu menu(accel_gui_->userSettings(), accel_gui_->devices(), this);
+    connect(accel_gui_, &AccelGUI::devicesChanged, &menu,
+            [&] { menu.setDevices(accel_gui_->devices()); });
+    if (menu.exec() != QDialog::Accepted) return;
+
+    startWriteDelay(apply_btn_);
+    accel_gui_->applyWithDevices(menu.result());
 }
 
-void MainWindow::onToggleVelocityGain(bool checked) {
-    charts_->setShowVelocityAndGain(checked);
-}
-
-void MainWindow::applyTheme(const QString& name) {
-    bool dark;
-    if (name == "dark" || name == "light") {
-        dark = (name == "dark");
+void MainWindow::applyTheme(const QString& name, const QList<ColorScheme>& schemes) {
+    for (const auto& scheme : schemes) {
+        if (scheme.name != name || name.isEmpty()) continue;
         QApplication::setStyle("Fusion");
-        // Built from a light button color so "Light" doesn't inherit a dark
-        // application palette (QPalette's default ctor copies the app palette)
-        QPalette p(QColor(0xf0, 0xf0, 0xf0));
-        if (dark) {
-            p.setColor(QPalette::Window,          QColor(0x2b, 0x2b, 0x2b));
-            p.setColor(QPalette::WindowText,      QColor(0xe0, 0xe0, 0xe0));
-            p.setColor(QPalette::Base,            QColor(0x1e, 0x1e, 0x1e));
-            p.setColor(QPalette::AlternateBase,   QColor(0x2b, 0x2b, 0x2b));
-            p.setColor(QPalette::ToolTipBase,     QColor(0x2b, 0x2b, 0x2b));
-            p.setColor(QPalette::ToolTipText,     QColor(0xe0, 0xe0, 0xe0));
-            p.setColor(QPalette::Text,            QColor(0xe0, 0xe0, 0xe0));
-            p.setColor(QPalette::Button,          QColor(0x2b, 0x2b, 0x2b));
-            p.setColor(QPalette::ButtonText,      QColor(0xe0, 0xe0, 0xe0));
-            p.setColor(QPalette::BrightText,      Qt::red);
-            p.setColor(QPalette::Link,            QColor(0x55, 0x99, 0xff));
-            p.setColor(QPalette::Highlight,       QColor(0x2a, 0x64, 0xb4));
-            p.setColor(QPalette::HighlightedText, Qt::white);
-            p.setColor(QPalette::PlaceholderText, QColor(0x80, 0x80, 0x80));
-            p.setColor(QPalette::Disabled, QPalette::Text,       QColor(0x70, 0x70, 0x70));
-            p.setColor(QPalette::Disabled, QPalette::WindowText, QColor(0x70, 0x70, 0x70));
-            p.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x70, 0x70, 0x70));
-        }
-        QApplication::setPalette(p);
-    } else {
-        // System: restore the look captured at startup
-        QApplication::setStyle(default_style_);
-        QApplication::setPalette(default_palette_);
-        dark = default_palette_.color(QPalette::Window).lightness() < 128;
+        QApplication::setPalette(scheme.palette());
+        qApp->setStyleSheet(scheme.styleSheet());
+        charts_->applyTheme(scheme);
+        return;
     }
-    charts_->applyTheme(dark);
-}
 
-void MainWindow::onWholeChanged(bool checked) {
-    lp_norm_opt_->setVisible(!checked);
-    domain_x_opt_->setVisible(!checked);
-    domain_y_opt_->setVisible(!checked);
-    accel_gui_->onParamChanged();
+    // System: the look captured at startup, with matching chart and edit colours
+    QApplication::setStyle(default_style_);
+    QApplication::setPalette(default_palette_);
+    const bool dark = default_palette_.color(QPalette::Window).lightness() < 128;
+    const auto scheme = dark ? ColorScheme::dark() : ColorScheme::light();
+    qApp->setStyleSheet(QString("QLineEdit[edited=\"true\"] { background: %1; color: %2; }")
+                            .arg(scheme.edited_field.name(),
+                                 (dark ? scheme.on_edited_field : scheme.on_field).name()));
+    charts_->applyTheme(scheme);
 }
